@@ -1,4 +1,4 @@
-name: Legend of the Forge
+name: Legend of the Forge 0.2.0
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Install Java 17
@@ -21,46 +21,76 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Download Forge MDK
+      - name: Download Forge 1.20.1
+        shell: bash
         run: |
+          set -euo pipefail
+
           curl -fL --retry 3 \
             "https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-mdk.zip" \
-            -o forge.zip
+            -o forge-mdk.zip
 
-          unzip -q forge.zip -d project
+          unzip -q forge-mdk.zip -d project
+
           cd project
+
           chmod +x gradlew
 
-          rm -rf src/main/java
-          rm -rf src/main/resources
+          rm -rf src/main
+          rm -rf src/generated
 
           mkdir -p src/main/java/com/legendforge
           mkdir -p src/main/resources/META-INF
           mkdir -p src/main/resources/assets/legendforge/lang
           mkdir -p src/main/resources/assets/legendforge/models/item
+          mkdir -p src/main/resources/assets/legendforge/textures/item
           mkdir -p src/main/resources/data/legendforge/recipes
 
-      - name: Configure project
+      - name: Configure Forge project
+        shell: bash
         run: |
+          set -euo pipefail
+
           cd project
 
-          sed -i 's/^mod_id=.*/mod_id=legendforge/' gradle.properties
-          sed -i 's/^mod_name=.*/mod_name=Legend of the Forge/' gradle.properties
-          sed -i 's/^mod_version=.*/mod_version=0.1.0/' gradle.properties
-          sed -i 's/^mod_group_id=.*/mod_group_id=com.legendforge/' gradle.properties
-          sed -i 's/^mod_authors=.*/mod_authors=Legend Forge Team/' gradle.properties
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3G -Dfile.encoding=UTF-8
+          org.gradle.daemon=false
+
+          minecraft_version=1.20.1
+          minecraft_version_range=[1.20.1,1.20.2)
+
+          forge_version=47.2.0
+          forge_version_range=[47.2.0,48)
+          loader_version_range=[47,48)
+
+          mapping_channel=official
+          mapping_version=1.20.1
+
+          mod_id=legendforge
+          mod_name=Legend of the Forge
+          mod_license=All Rights Reserved
+          mod_version=0.2.0
+          mod_group_id=com.legendforge
+          mod_authors=Legend Forge Team
+          mod_description=Fantasy blacksmithing and custom tools.
+          EOF
 
           cat > src/main/resources/META-INF/mods.toml <<'EOF'
           modLoader="javafml"
-          loaderVersion="[47,)"
+          loaderVersion="[47,48)"
           license="All Rights Reserved"
 
           [[mods]]
           modId="legendforge"
-          version="0.1.0"
+          version="0.2.0"
           displayName="Легенда Горна"
           authors="Legend Forge Team"
-          description="Фэнтезийная система кузнечного дела."
+          description='''
+          Фэнтезийное кузнечное дело.
+          Нагрев металла, ковка инструментов,
+          закалка и развитие мастерства.
+          '''
 
           [[dependencies.legendforge]]
           modId="forge"
@@ -81,16 +111,591 @@ jobs:
           {
             "pack": {
               "pack_format": 15,
-              "description": "Legend of the Forge"
+              "description": "Legend of the Forge Resources"
             }
           }
           EOF
 
-      - name: Create mod source
+      - name: Create main mod class
+        shell: bash
         run: |
-          cd project
+          cd project/src/main/java/com/legendforge
 
-          cat > src/main/java/com/legendforge/LegendForge.java <<'EOF'
+          cat > LegendForge.java <<'EOF'
+          package com.legendforge;
+
+          import net.minecraftforge.common.MinecraftForge;
+          import net.minecraftforge.eventbus.api.IEventBus;
+          import net.minecraftforge.fml.common.Mod;
+          import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
+
+          @Mod(LegendForge.MOD_ID)
+          public class LegendForge {
+
+              public static final String MOD_ID = "legendforge";
+
+              public LegendForge() {
+
+                  IEventBus bus =
+                      FMLJavaModLoadingContext.get()
+                          .getModEventBus();
+
+                  ModItems.ITEMS.register(bus);
+
+                  bus.addListener(ModItems::creativeTab);
+
+                  MinecraftForge.EVENT_BUS.register(
+                      new ForgingEvents()
+                  );
+              }
+          }
+          EOF
+
+      - name: Register custom items
+        shell: bash
+        run: |
+          cd project/src/main/java/com/legendforge
+
+          cat > ModItems.java <<'EOF'
+          package com.legendforge;
+
+          import net.minecraft.world.item.*;
+          import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
+          import net.minecraftforge.registries.DeferredRegister;
+          import net.minecraftforge.registries.ForgeRegistries;
+          import net.minecraftforge.registries.RegistryObject;
+
+          public final class ModItems {
+
+              private ModItems() {}
+
+              public static final DeferredRegister<Item> ITEMS =
+                  DeferredRegister.create(
+                      ForgeRegistries.ITEMS,
+                      LegendForge.MOD_ID
+                  );
+
+              // Кузнечный молот
+
+              public static final RegistryObject<Item> HAMMER =
+                  ITEMS.register(
+                      "smithing_hammer",
+                      () -> new Item(
+                          new Item.Properties()
+                              .durability(500)
+                      )
+                  );
+
+              // Металлическая заготовка
+
+              public static final RegistryObject<Item> BLANK =
+                  ITEMS.register(
+                      "metal_blank",
+                      () -> new MetalBlankItem(
+                          new Item.Properties()
+                              .stacksTo(1)
+                      )
+                  );
+
+              // Кованая кирка
+
+              public static final RegistryObject<Item> PICKAXE =
+                  ITEMS.register(
+                      "forged_pickaxe",
+                      () -> new PickaxeItem(
+                          Tiers.IRON,
+                          1,
+                          -2.8F,
+                          new Item.Properties()
+                              .durability(450)
+                      ) {}
+                  );
+
+              // Кованый топор
+
+              public static final RegistryObject<Item> AXE =
+                  ITEMS.register(
+                      "forged_axe",
+                      () -> new AxeItem(
+                          Tiers.IRON,
+                          6.0F,
+                          -3.1F,
+                          new Item.Properties()
+                              .durability(450)
+                      ) {}
+                  );
+
+              // Добавление предметов в творческий режим
+
+              public static void creativeTab(
+                  BuildCreativeModeTabContentsEvent event
+              ) {
+
+                  if (event.getTabKey()
+                      .equals(CreativeModeTabs.TOOLS_AND_UTILITIES)) {
+
+                      event.accept(HAMMER.get());
+                      event.accept(PICKAXE.get());
+                      event.accept(AXE.get());
+                  }
+
+                  if (event.getTabKey()
+                      .equals(CreativeModeTabs.INGREDIENTS)) {
+
+                      event.accept(BLANK.get());
+                  }
+              }
+          }
+          EOF
+
+      - name: Create metal temperature system
+        shell: bash
+        run: |
+          cd project/src/main/java/com/legendforge
+
+          cat > MetalBlankItem.java <<'EOF'
+          package com.legendforge;
+
+          import net.minecraft.nbt.CompoundTag;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.world.item.Item;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.TooltipFlag;
+          import net.minecraft.world.level.Level;
+
+          import java.util.List;
+
+          public class MetalBlankItem extends Item {
+
+              public static final int MAX_TEMP = 1200;
+              public static final int MIN_TEMP = 600;
+              public static final int MAX_PROGRESS = 8;
+
+              public MetalBlankItem(Properties properties) {
+                  super(properties);
+              }
+
+              public static int getTemperature(
+                  ItemStack stack,
+                  long time
+              ) {
+
+                  CompoundTag tag = stack.getTag();
+
+                  if (tag == null) {
+                      return 20;
+                  }
+
+                  long elapsed = Math.max(
+                      0L,
+                      time - tag.getLong("LastHeat")
+                  );
+
+                  int original = Math.min(
+                      MAX_TEMP,
+                      tag.getInt("Temperature")
+                  );
+
+                  // Остывание на 10 градусов в секунду
+
+                  return (int) Math.max(
+                      20L,
+                      original - elapsed / 2L
+                  );
+              }
+
+              public static void setTemperature(
+                  ItemStack stack,
+                  int temperature,
+                  long time
+              ) {
+
+                  CompoundTag tag = stack.getOrCreateTag();
+
+                  tag.putInt(
+                      "Temperature",
+                      Math.max(
+                          20,
+                          Math.min(MAX_TEMP, temperature)
+                      )
+                  );
+
+                  tag.putLong("LastHeat", time);
+              }
+
+              public static int getProgress(ItemStack stack) {
+
+                  CompoundTag tag = stack.getTag();
+
+                  if (tag == null) {
+                      return 0;
+                  }
+
+                  return Math.max(
+                      0,
+                      Math.min(
+                          MAX_PROGRESS,
+                          tag.getInt("Progress")
+                      )
+                  );
+              }
+
+              @Override
+              public void appendHoverText(
+                  ItemStack stack,
+                  Level level,
+                  List<Component> tooltip,
+                  TooltipFlag flag
+              ) {
+
+                  if (level == null) {
+                      return;
+                  }
+
+                  CompoundTag tag = stack.getTag();
+
+                  if (tag == null || !tag.contains("Tool")) {
+
+                      tooltip.add(
+                          Component.literal(
+                              "§7Нагрей заготовку в доменной печи"
+                          )
+                      );
+
+                      return;
+                  }
+
+                  int temp = getTemperature(
+                      stack,
+                      level.getGameTime()
+                  );
+
+                  int progress = getProgress(stack);
+
+                  String tool =
+                      tag.getString("Tool").equals("axe")
+                      ? "Топор"
+                      : "Кирка";
+
+                  String color;
+
+                  if (temp >= 1000) {
+                      color = "§c";
+                  } else if (temp >= 800) {
+                      color = "§6";
+                  } else if (temp >= 600) {
+                      color = "§e";
+                  } else {
+                      color = "§7";
+                  }
+
+                  tooltip.add(
+                      Component.literal(
+                          "§bИзделие: " + tool
+                      )
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§7Материал: §fЖелезо"
+                      )
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§7Температура: "
+                          + color + temp + "°C"
+                      )
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§eКовка: "
+                          + progress + "/8"
+                      )
+                  );
+
+                  String bar =
+                      "§a" + "█".repeat(progress)
+                      + "§8"
+                      + "░".repeat(MAX_PROGRESS - progress);
+
+                  tooltip.add(
+                      Component.literal(bar)
+                  );
+
+                  if (temp < MIN_TEMP) {
+
+                      tooltip.add(
+                          Component.literal(
+                              "§cНеобходим повторный нагрев"
+                          )
+                      );
+
+                  } else if (progress >= MAX_PROGRESS) {
+
+                      tooltip.add(
+                          Component.literal(
+                              "§aГотово к закалке"
+                          )
+                      );
+
+                  } else {
+
+                      tooltip.add(
+                          Component.literal(
+                              "§6Готово к ковке"
+                          )
+                      );
+                  }
+              }
+          }
+          EOF
+
+      - name: Create blacksmith experience system
+        shell: bash
+        run: |
+          cd project/src/main/java/com/legendforge
+
+          cat > SmithingSkill.java <<'EOF'
+          package com.legendforge;
+
+          import net.minecraft.nbt.CompoundTag;
+          import net.minecraft.world.entity.player.Player;
+
+          public final class SmithingSkill {
+
+              private SmithingSkill() {}
+
+              private static final String XP_KEY =
+                  "legendforge_smithing_xp";
+
+              public static int getXP(Player player) {
+
+                  CompoundTag data =
+                      player.getPersistentData();
+
+                  CompoundTag saved =
+                      data.getCompound("PlayerPersisted");
+
+                  return Math.max(
+                      0,
+                      saved.getInt(XP_KEY)
+                  );
+              }
+
+              public static int getLevel(Player player) {
+
+                  return Math.min(
+                      100,
+                      1 + getXP(player) / 100
+                  );
+              }
+
+              public static void addXP(
+                  Player player,
+                  int amount
+              ) {
+
+                  CompoundTag data =
+                      player.getPersistentData();
+
+                  CompoundTag saved =
+                      data.getCompound("PlayerPersisted");
+
+                  int experience =
+                      Math.min(
+                          10000,
+                          getXP(player) + amount
+                      );
+
+                  saved.putInt(XP_KEY, experience);
+
+                  data.put("PlayerPersisted", saved);
+              }
+
+              public static String getRank(Player player) {
+
+                  int level = getLevel(player);
+
+                  if (level >= 100) {
+                      return "Легендарный кузнец";
+                  }
+
+                  if (level >= 80) {
+                      return "Великий мастер";
+                  }
+
+                  if (level >= 60) {
+                      return "Мастер";
+                  }
+
+                  if (level >= 40) {
+                      return "Опытный кузнец";
+                  }
+
+                  if (level >= 20) {
+                      return "Кузнец";
+                  }
+
+                  if (level >= 10) {
+                      return "Подмастерье";
+                  }
+
+                  return "Ученик";
+              }
+          }
+          EOF
+
+      - name: Create quality and tool system
+        shell: bash
+        run: |
+          cd project/src/main/java/com/legendforge
+
+          cat > ForgedTools.java <<'EOF'
+          package com.legendforge;
+
+          import net.minecraft.nbt.CompoundTag;
+          import net.minecraft.nbt.ListTag;
+          import net.minecraft.nbt.StringTag;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.world.entity.player.Player;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.enchantment.Enchantments;
+
+          public final class ForgedTools {
+
+              private ForgedTools() {}
+
+              public static ItemStack create(
+                  Player player,
+                  boolean axe
+              ) {
+
+                  ItemStack item = new ItemStack(
+                      axe
+                          ? ModItems.AXE.get()
+                          : ModItems.PICKAXE.get()
+                  );
+
+                  int skill = SmithingSkill.getLevel(player);
+
+                  int roll = player.getRandom().nextInt(100)
+                      + skill / 5;
+
+                  String quality;
+                  String color;
+
+                  int efficiency;
+                  int durability;
+
+                  if (roll >= 99) {
+
+                      quality = "Легендарное";
+                      color = "§6";
+                      efficiency = 5;
+                      durability = 3;
+
+                  } else if (roll >= 94) {
+
+                      quality = "Эпическое";
+                      color = "§d";
+                      efficiency = 4;
+                      durability = 3;
+
+                  } else if (roll >= 80) {
+
+                      quality = "Редкое";
+                      color = "§b";
+                      efficiency = 3;
+                      durability = 2;
+
+                  } else if (roll >= 50) {
+
+                      quality = "Хорошее";
+                      color = "§a";
+                      efficiency = 2;
+                      durability = 2;
+
+                  } else {
+
+                      quality = "Обычное";
+                      color = "§f";
+                      efficiency = 1;
+                      durability = 1;
+                  }
+
+                  String name = axe
+                      ? "Кованый топор"
+                      : "Кованая кирка";
+
+                  item.setHoverName(
+                      Component.literal(color + name)
+                  );
+
+                  item.enchant(
+                      Enchantments.BLOCK_EFFICIENCY,
+                      efficiency
+                  );
+
+                  item.enchant(
+                      Enchantments.UNBREAKING,
+                      durability
+                  );
+
+                  CompoundTag tag = item.getOrCreateTag();
+
+                  tag.putBoolean("LegendForged", true);
+
+                  tag.putString(
+                      "Blacksmith",
+                      player.getGameProfile().getName()
+                  );
+
+                  tag.putString("ForgeQuality", quality);
+
+                  tag.putUUID(
+                      "BlacksmithUUID",
+                      player.getUUID()
+                  );
+
+                  ListTag lore = new ListTag();
+
+                  String[] descriptions = {
+                      "§6Ручная работа",
+                      "§7Материал: §fЖелезо",
+                      "§7Качество: " + color + quality,
+                      "§7Кузнец: §e"
+                          + player.getGameProfile().getName(),
+                      "§7Мастерство: §b" + skill,
+                      "§8Легенда Горна"
+                  };
+
+                  for (String line : descriptions) {
+
+                      lore.add(
+                          StringTag.valueOf(
+                              Component.Serializer.toJson(
+                                  Component.literal(line)
+                              )
+                          )
+                      );
+                  }
+
+                  item.getOrCreateTagElement("display")
+                      .put("Lore", lore);
+
+                  return item;
+              }
+          }
+          EOF
+
+      - name: Create blacksmith mechanics
+        shell: bash
+        run: |
+          cd project/src/main/java/com/legendforge
+
+          cat > ForgingEvents.java <<'EOF'
           package com.legendforge;
 
           import net.minecraft.core.BlockPos;
@@ -103,138 +708,23 @@ jobs:
           import net.minecraft.world.InteractionHand;
           import net.minecraft.world.InteractionResult;
           import net.minecraft.world.entity.player.Player;
-          import net.minecraft.world.item.*;
-          import net.minecraft.world.level.Level;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.Items;
           import net.minecraft.world.level.block.Blocks;
           import net.minecraft.world.level.block.LayeredCauldronBlock;
           import net.minecraft.world.level.block.state.BlockState;
           import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 
-          import net.minecraftforge.common.MinecraftForge;
           import net.minecraftforge.event.entity.player.PlayerInteractEvent;
           import net.minecraftforge.eventbus.api.SubscribeEvent;
-          import net.minecraftforge.fml.common.Mod;
-          import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
-          import net.minecraftforge.registries.DeferredRegister;
-          import net.minecraftforge.registries.ForgeRegistries;
-          import net.minecraftforge.registries.RegistryObject;
 
-          import java.util.List;
-
-          @Mod("legendforge")
-          public class LegendForge {
-
-              public static final DeferredRegister<Item> ITEMS =
-                  DeferredRegister.create(
-                      ForgeRegistries.ITEMS,
-                      "legendforge"
-                  );
-
-              public static final RegistryObject<Item> HAMMER =
-                  ITEMS.register(
-                      "smithing_hammer",
-                      () -> new Item(
-                          new Item.Properties().durability(500)
-                      )
-                  );
-
-              public static final RegistryObject<Item> BLANK =
-                  ITEMS.register(
-                      "metal_blank",
-                      () -> new Item(
-                          new Item.Properties().stacksTo(1)
-                      ) {
-                          @Override
-                          public void appendHoverText(
-                              ItemStack stack,
-                              Level level,
-                              List<Component> lines,
-                              TooltipFlag flag
-                          ) {
-                              if (level == null || !stack.hasTag()) {
-                                  return;
-                              }
-
-                              int temp = temperature(
-                                  stack,
-                                  level.getGameTime()
-                              );
-
-                              int progress = stack.getTag()
-                                  .getInt("Progress");
-
-                              String tool = stack.getTag()
-                                  .getString("Tool")
-                                  .equals("axe")
-                                  ? "Топор" : "Кирка";
-
-                              lines.add(Component.literal(
-                                  "§bИзделие: " + tool
-                              ));
-
-                              lines.add(Component.literal(
-                                  "§6Температура: " + temp + "°C"
-                              ));
-
-                              lines.add(Component.literal(
-                                  "§eОбработка: " + progress + "/8"
-                              ));
-
-                              lines.add(Component.literal(
-                                  temp < 600
-                                      ? "§cНужен повторный нагрев"
-                                      : progress >= 8
-                                          ? "§aГотово к закалке"
-                                          : "§aГотово к ковке"
-                              ));
-                          }
-                      }
-                  );
-
-              public LegendForge() {
-                  ITEMS.register(
-                      FMLJavaModLoadingContext.get()
-                          .getModEventBus()
-                  );
-
-                  MinecraftForge.EVENT_BUS.register(this);
-              }
-
-              private static int temperature(
-                  ItemStack stack,
-                  long time
-              ) {
-                  CompoundTag tag = stack.getOrCreateTag();
-
-                  long elapsed = Math.max(
-                      0L,
-                      time - tag.getLong("LastHeat")
-                  );
-
-                  return (int) Math.max(
-                      20L,
-                      tag.getInt("Temperature") - elapsed / 2L
-                  );
-              }
-
-              private static void heat(
-                  ItemStack stack,
-                  int temp,
-                  long time
-              ) {
-                  stack.getOrCreateTag().putInt(
-                      "Temperature", temp
-                  );
-
-                  stack.getOrCreateTag().putLong(
-                      "LastHeat", time
-                  );
-              }
+          public class ForgingEvents {
 
               private static void message(
                   Player player,
                   String text
               ) {
+
                   player.displayClientMessage(
                       Component.literal(text),
                       true
@@ -245,17 +735,19 @@ jobs:
                   Player player,
                   ItemStack stack
               ) {
+
                   if (!player.getInventory().add(stack)) {
                       player.drop(stack, false);
                   }
               }
 
               @SubscribeEvent
-              public void interact(
+              public void onRightClick(
                   PlayerInteractEvent.RightClickBlock event
               ) {
-                  if (event.getHand() !=
-                      InteractionHand.MAIN_HAND) {
+
+                  if (event.getHand()
+                      != InteractionHand.MAIN_HAND) {
                       return;
                   }
 
@@ -267,34 +759,42 @@ jobs:
 
                   BlockPos pos = event.getPos();
 
-                  BlockState state = event.getLevel()
-                      .getBlockState(pos);
+                  BlockState state =
+                      event.getLevel().getBlockState(pos);
 
-                  ItemStack main = player.getMainHandItem();
-                  ItemStack off = player.getOffhandItem();
+                  ItemStack main =
+                      player.getMainHandItem();
+
+                  ItemStack off =
+                      player.getOffhandItem();
 
                   boolean furnace =
                       state.is(Blocks.BLAST_FURNACE)
                       && state.getValue(BlockStateProperties.LIT)
-                      && (main.is(Items.IRON_INGOT)
-                          || main.is(BLANK.get()));
+                      && (
+                          main.is(Items.IRON_INGOT)
+                          || main.is(ModItems.BLANK.get())
+                      );
 
                   boolean anvil =
-                      (state.is(Blocks.ANVIL)
-                      || state.is(Blocks.CHIPPED_ANVIL)
-                      || state.is(Blocks.DAMAGED_ANVIL))
-                      && main.is(HAMMER.get())
-                      && off.is(BLANK.get());
+                      (
+                          state.is(Blocks.ANVIL)
+                          || state.is(Blocks.CHIPPED_ANVIL)
+                          || state.is(Blocks.DAMAGED_ANVIL)
+                      )
+                      && main.is(ModItems.HAMMER.get())
+                      && off.is(ModItems.BLANK.get());
 
                   boolean water =
                       state.is(Blocks.WATER_CAULDRON)
-                      && main.is(BLANK.get());
+                      && main.is(ModItems.BLANK.get());
 
                   if (!furnace && !anvil && !water) {
                       return;
                   }
 
                   event.setCanceled(true);
+
                   event.setCancellationResult(
                       InteractionResult.SUCCESS
                   );
@@ -304,303 +804,613 @@ jobs:
                       return;
                   }
 
-                  long time = level.getGameTime();
+                  if (!level.mayInteract(player, pos)) {
+                      return;
+                  }
 
                   if (furnace) {
-                      if (main.is(Items.IRON_INGOT)) {
 
-                          if (main.getCount() < 3) {
-                              message(
-                                  player,
-                                  "§cНужно 3 железных слитка!"
-                              );
-                              return;
-                          }
+                      heatMetal(
+                          player,
+                          level,
+                          pos,
+                          main
+                      );
 
-                          ItemStack blank =
-                              new ItemStack(BLANK.get());
+                  } else if (anvil) {
 
-                          CompoundTag tag =
-                              blank.getOrCreateTag();
+                      hammerMetal(
+                          player,
+                          level,
+                          pos,
+                          main,
+                          off
+                      );
 
-                          tag.putInt("Progress", 0);
+                  } else {
+
+                      quenchMetal(
+                          player,
+                          level,
+                          pos,
+                          state,
+                          main,
+                          off
+                      );
+                  }
+              }
+
+              private void heatMetal(
+                  Player player,
+                  ServerLevel level,
+                  BlockPos pos,
+                  ItemStack main
+              ) {
+
+                  long time = level.getGameTime();
+
+                  if (main.is(Items.IRON_INGOT)) {
+
+                      if (main.getCount() < 3) {
+
+                          message(
+                              player,
+                              "§cНеобходимо 3 железных слитка!"
+                          );
+
+                          return;
+                      }
+
+                      ItemStack blank =
+                          new ItemStack(ModItems.BLANK.get());
+
+                      CompoundTag tag =
+                          blank.getOrCreateTag();
+
+                      tag.putInt("Progress", 0);
+
+                      tag.putString(
+                          "Tool",
+                          player.isShiftKeyDown()
+                              ? "axe"
+                              : "pickaxe"
+                      );
+
+                      MetalBlankItem.setTemperature(
+                          blank,
+                          MetalBlankItem.MAX_TEMP,
+                          time
+                      );
+
+                      if (!player.getAbilities().instabuild) {
+                          main.shrink(3);
+                      }
+
+                      give(player, blank);
+
+                  } else {
+
+                      CompoundTag tag =
+                          main.getOrCreateTag();
+
+                      if (!tag.contains("Tool")) {
 
                           tag.putString(
                               "Tool",
                               player.isShiftKeyDown()
-                                  ? "axe" : "pickaxe"
+                                  ? "axe"
+                                  : "pickaxe"
                           );
 
-                          heat(blank, 1200, time);
-
-                          if (!player.getAbilities().instabuild) {
-                              main.shrink(3);
-                          }
-
-                          give(player, blank);
-
-                      } else {
-                          heat(main, 1200, time);
+                          tag.putInt("Progress", 0);
                       }
 
-                      level.playSound(
-                          null, pos,
-                          SoundEvents.FIRECHARGE_USE,
-                          SoundSource.BLOCKS,
-                          0.8F, 1.0F
+                      MetalBlankItem.setTemperature(
+                          main,
+                          MetalBlankItem.MAX_TEMP,
+                          time
+                      );
+                  }
+
+                  level.playSound(
+                      null,
+                      pos,
+                      SoundEvents.FIRECHARGE_USE,
+                      SoundSource.BLOCKS,
+                      0.8F,
+                      1.0F
+                  );
+
+                  level.sendParticles(
+                      ParticleTypes.FLAME,
+                      pos.getX() + 0.5,
+                      pos.getY() + 1.1,
+                      pos.getZ() + 0.5,
+                      12,
+                      0.2, 0.1, 0.2,
+                      0.03
+                  );
+
+                  message(
+                      player,
+                      "§6Металл нагрет до 1200°C!"
+                  );
+              }
+
+              private void hammerMetal(
+                  Player player,
+                  ServerLevel level,
+                  BlockPos pos,
+                  ItemStack hammer,
+                  ItemStack blank
+              ) {
+
+                  if (player.getCooldowns()
+                      .isOnCooldown(ModItems.HAMMER.get())) {
+                      return;
+                  }
+
+                  long time = level.getGameTime();
+
+                  int progress =
+                      MetalBlankItem.getProgress(blank);
+
+                  int temperature =
+                      MetalBlankItem.getTemperature(
+                          blank,
+                          time
                       );
 
-                      level.sendParticles(
-                          ParticleTypes.FLAME,
-                          pos.getX() + 0.5,
-                          pos.getY() + 1.1,
-                          pos.getZ() + 0.5,
-                          12,
-                          0.2, 0.1, 0.2,
-                          0.03
-                      );
+                  if (temperature < MetalBlankItem.MIN_TEMP) {
 
                       message(
                           player,
-                          "§6Металл нагрет до 1200°C!"
+                          "§cМеталл остыл! Нагрей его снова."
                       );
 
                       return;
                   }
 
-                  if (anvil) {
-                      if (player.getCooldowns()
-                          .isOnCooldown(HAMMER.get())) {
-                          return;
-                      }
-
-                      CompoundTag tag = off.getOrCreateTag();
-
-                      int progress = tag.getInt("Progress");
-                      int temp = temperature(off, time);
-
-                      if (progress >= 8) {
-                          message(
-                              player,
-                              "§aФорма готова! Нужна закалка."
-                          );
-                          return;
-                      }
-
-                      if (temp < 600) {
-                          message(
-                              player,
-                              "§cМеталл остыл! Нагрей его снова."
-                          );
-                          return;
-                      }
-
-                      progress++;
-                      tag.putInt("Progress", progress);
-
-                      heat(off, temp - 20, time);
-
-                      player.getCooldowns()
-                          .addCooldown(HAMMER.get(), 10);
-
-                      main.hurtAndBreak(
-                          1,
-                          player,
-                          p -> p.broadcastBreakEvent(
-                              InteractionHand.MAIN_HAND
-                          )
-                      );
-
-                      level.playSound(
-                          null, pos,
-                          SoundEvents.ANVIL_USE,
-                          SoundSource.BLOCKS,
-                          0.7F, 1.3F
-                      );
-
-                      level.sendParticles(
-                          ParticleTypes.CRIT,
-                          pos.getX() + 0.5,
-                          pos.getY() + 1.0,
-                          pos.getZ() + 0.5,
-                          12,
-                          0.2, 0.1, 0.2,
-                          0.1
-                      );
+                  if (progress >= MetalBlankItem.MAX_PROGRESS) {
 
                       message(
                           player,
-                          "§6Ковка: §e" + progress
-                          + "/8 §c" + (temp - 20) + "°C"
+                          "§aФорма готова! Нужна закалка."
                       );
-
-                      if (progress == 8) {
-                          player.displayClientMessage(
-                              Component.literal(
-                                  "§aКовка завершена! Закали металл."
-                              ),
-                              false
-                          );
-                      }
 
                       return;
                   }
 
-                  if (water) {
-                      CompoundTag tag = main.getOrCreateTag();
+                  progress++;
 
-                      if (tag.getInt("Progress") < 8) {
-                          message(
-                              player,
-                              "§cСначала закончи ковку!"
-                          );
-                          return;
-                      }
+                  blank.getOrCreateTag().putInt(
+                      "Progress",
+                      progress
+                  );
 
-                      if (temperature(main, time) < 600) {
-                          message(
-                              player,
-                              "§cЗаготовка остыла!"
-                          );
-                          return;
-                      }
+                  MetalBlankItem.setTemperature(
+                      blank,
+                      temperature - 20,
+                      time
+                  );
 
-                      if (!off.is(Items.STICK)
-                          || off.getCount() < 2) {
-                          message(
-                              player,
-                              "§eВозьми 2 палки во вторую руку!"
-                          );
-                          return;
-                      }
+                  player.getCooldowns().addCooldown(
+                      ModItems.HAMMER.get(),
+                      10
+                  );
 
-                      boolean axe = tag.getString("Tool")
-                          .equals("axe");
+                  hammer.hurtAndBreak(
+                      1,
+                      player,
+                      p -> p.broadcastBreakEvent(
+                          InteractionHand.MAIN_HAND
+                      )
+                  );
 
-                      ItemStack result = new ItemStack(
-                          axe
-                              ? Items.IRON_AXE
-                              : Items.IRON_PICKAXE
-                      );
+                  level.playSound(
+                      null,
+                      pos,
+                      SoundEvents.ANVIL_USE,
+                      SoundSource.BLOCKS,
+                      0.7F,
+                      1.3F
+                  );
 
-                      result.setHoverName(
+                  level.sendParticles(
+                      ParticleTypes.CRIT,
+                      pos.getX() + 0.5,
+                      pos.getY() + 1.0,
+                      pos.getZ() + 0.5,
+                      14,
+                      0.2, 0.1, 0.2,
+                      0.1
+                  );
+
+                  level.sendParticles(
+                      ParticleTypes.FLAME,
+                      pos.getX() + 0.5,
+                      pos.getY() + 1.0,
+                      pos.getZ() + 0.5,
+                      4,
+                      0.1, 0.1, 0.1,
+                      0.02
+                  );
+
+                  message(
+                      player,
+                      "§6Ковка: §e" + progress
+                      + "/8 §7| §c"
+                      + (temperature - 20)
+                      + "°C"
+                  );
+
+                  if (progress == MetalBlankItem.MAX_PROGRESS) {
+
+                      player.displayClientMessage(
                           Component.literal(
-                              axe
-                                  ? "§bКованый топор"
-                                  : "§bКованая кирка"
-                          )
+                              "§aКовка завершена! "
+                              + "Закали металл в котле."
+                          ),
+                          false
+                      );
+                  }
+              }
+
+              private void quenchMetal(
+                  Player player,
+                  ServerLevel level,
+                  BlockPos pos,
+                  BlockState state,
+                  ItemStack blank,
+                  ItemStack sticks
+              ) {
+
+                  int progress =
+                      MetalBlankItem.getProgress(blank);
+
+                  int temperature =
+                      MetalBlankItem.getTemperature(
+                          blank,
+                          level.getGameTime()
                       );
 
-                      result.getOrCreateTag().putBoolean(
-                          "LegendForged", true
+                  if (progress < MetalBlankItem.MAX_PROGRESS) {
+
+                      message(
+                          player,
+                          "§cСначала закончи ковку!"
                       );
 
-                      result.getOrCreateTag().putString(
-                          "Blacksmith",
-                          player.getGameProfile().getName()
+                      return;
+                  }
+
+                  if (temperature < MetalBlankItem.MIN_TEMP) {
+
+                      message(
+                          player,
+                          "§cЗаготовка остыла!"
                       );
 
-                      main.shrink(1);
+                      return;
+                  }
 
-                      if (!player.getAbilities().instabuild) {
-                          off.shrink(2);
-                      }
+                  if (!sticks.is(Items.STICK)
+                      || sticks.getCount() < 2) {
 
-                      LayeredCauldronBlock.lowerFillLevel(
-                          state, level, pos
+                      message(
+                          player,
+                          "§eВозьми 2 палки во вторую руку!"
                       );
 
-                      give(player, result);
+                      return;
+                  }
+
+                  CompoundTag tag =
+                      blank.getOrCreateTag();
+
+                  boolean axe =
+                      tag.getString("Tool").equals("axe");
+
+                  ItemStack result =
+                      ForgedTools.create(player, axe);
+
+                  blank.shrink(1);
+
+                  if (!player.getAbilities().instabuild) {
+                      sticks.shrink(2);
+                  }
+
+                  LayeredCauldronBlock.lowerFillLevel(
+                      state,
+                      level,
+                      pos
+                  );
+
+                  give(player, result);
+
+                  level.playSound(
+                      null,
+                      pos,
+                      SoundEvents.LAVA_EXTINGUISH,
+                      SoundSource.BLOCKS,
+                      1.0F,
+                      1.0F
+                  );
+
+                  level.sendParticles(
+                      ParticleTypes.CLOUD,
+                      pos.getX() + 0.5,
+                      pos.getY() + 1.0,
+                      pos.getZ() + 0.5,
+                      24,
+                      0.2, 0.25, 0.2,
+                      0.04
+                  );
+
+                  int oldLevel =
+                      SmithingSkill.getLevel(player);
+
+                  SmithingSkill.addXP(player, 25);
+
+                  int newLevel =
+                      SmithingSkill.getLevel(player);
+
+                  player.displayClientMessage(
+                      Component.literal(
+                          "§6Изделие готово! §a+25 опыта"
+                      ),
+                      false
+                  );
+
+                  if (newLevel > oldLevel) {
 
                       level.playSound(
-                          null, pos,
-                          SoundEvents.LAVA_EXTINGUISH,
-                          SoundSource.BLOCKS,
-                          1.0F, 1.0F
-                      );
-
-                      level.sendParticles(
-                          ParticleTypes.CLOUD,
-                          pos.getX() + 0.5,
-                          pos.getY() + 1.0,
-                          pos.getZ() + 0.5,
-                          20,
-                          0.2, 0.25, 0.2,
-                          0.04
-                      );
-
-                      CompoundTag data =
-                          player.getPersistentData();
-
-                      CompoundTag saved =
-                          data.getCompound("PlayerPersisted");
-
-                      int xp = saved.getInt(
-                          "legendforge_xp"
-                      ) + 25;
-
-                      saved.putInt("legendforge_xp", xp);
-                      data.put("PlayerPersisted", saved);
-
-                      int rank = Math.min(
-                          100, 1 + xp / 100
+                          null,
+                          pos,
+                          SoundEvents.PLAYER_LEVELUP,
+                          SoundSource.PLAYERS,
+                          0.8F,
+                          1.1F
                       );
 
                       player.displayClientMessage(
                           Component.literal(
-                              "§6Изделие готово! §a+25 опыта"
+                              "§6Повышение уровня! §e"
+                              + newLevel
                           ),
                           false
                       );
-
-                      message(
-                          player,
-                          "§eУровень кузнеца: " + rank
-                      );
                   }
+
+                  message(
+                      player,
+                      "§e" + SmithingSkill.getRank(player)
+                      + " §7| §bУровень: "
+                      + newLevel
+                      + " §7| §aОпыт: "
+                      + SmithingSkill.getXP(player)
+                  );
               }
           }
           EOF
 
-      - name: Create textures and recipes
+      - name: Generate original PNG textures
+        shell: bash
         run: |
           cd project/src/main/resources
 
-          cat > assets/legendforge/lang/ru_ru.json <<'EOF'
+          python3 <<'PY'
+          import json
+          import struct
+          import zlib
+
+          from pathlib import Path
+
+          root = Path("assets/legendforge")
+
+          textures = root / "textures/item"
+          models = root / "models/item"
+
+          palette = {
+              ".": (0, 0, 0, 0),
+              "#": (22, 23, 35, 255),
+              "D": (49, 55, 73, 255),
+              "S": (95, 111, 137, 255),
+              "L": (161, 184, 208, 255),
+              "W": (232, 245, 255, 255),
+              "G": (221, 151, 41, 255),
+              "Y": (255, 224, 109, 255),
+              "B": (90, 42, 26, 255),
+              "b": (142, 78, 40, 255),
+              "T": (202, 135, 70, 255),
+              "R": (151, 31, 23, 255),
+              "r": (220, 50, 17, 255),
+              "O": (255, 118, 20, 255),
+              "F": (255, 184, 39, 255),
+              "A": (255, 244, 157, 255)
+          }
+
+          def chunk(kind, data):
+              return (
+                  struct.pack(">I", len(data))
+                  + kind
+                  + data
+                  + struct.pack(
+                      ">I",
+                      zlib.crc32(kind + data) & 0xffffffff
+                  )
+              )
+
+          def save_texture(name, rows, handheld=True):
+              assert len(rows) == 16, name
+
+              raw = bytearray()
+
+              for row in rows:
+
+                  assert len(row) == 16, (name, row)
+
+                  raw.append(0)
+
+                  for pixel in row:
+                      raw.extend(palette[pixel])
+
+              png = b"\x89PNG\r\n\x1a\n"
+
+              png += chunk(
+                  b"IHDR",
+                  struct.pack(
+                      ">IIBBBBB",
+                      16, 16, 8, 6, 0, 0, 0
+                  )
+              )
+
+              png += chunk(
+                  b"IDAT",
+                  zlib.compress(bytes(raw), 9)
+              )
+
+              png += chunk(b"IEND", b"")
+
+              (textures / (name + ".png")).write_bytes(png)
+
+              model = {
+                  "parent": (
+                      "minecraft:item/handheld"
+                      if handheld
+                      else "minecraft:item/generated"
+                  ),
+                  "textures": {
+                      "layer0": "legendforge:item/" + name
+                  }
+              }
+
+              (models / (name + ".json")).write_text(
+                  json.dumps(model, indent=2),
+                  encoding="utf-8"
+              )
+
+              print("Generated:", name)
+
+          # Кузнечный молот
+
+          save_texture("smithing_hammer", [
+              "......####......",
+              ".....#WWLL#.....",
+              "....#WLLSSS#....",
+              "...#LLSSDDDS#...",
+              "....#SSDGGLSS#..",
+              ".....#DGYGSLSS#.",
+              "......#GGDSLS#..",
+              "......#bT#DS#...",
+              ".....#bT#..#....",
+              "....#bT#........",
+              "...#bT#.........",
+              "..#bT#..........",
+              ".#bT#...........",
+              "#GG#............",
+              "#Y#.............",
+              ".#.............."
+          ])
+
+          # Раскалённая заготовка
+
+          save_texture("metal_blank", [
+              "................",
+              "................",
+              "................",
+              ".......#####....",
+              ".....##FFFFR#...",
+              "...##FAAAFFOR#..",
+              "..#OAAFFFOrR#...",
+              ".#OFFFFOOrRR#...",
+              ".#rOOOOrRRR#....",
+              ".#RrrrRRR##.....",
+              "..#RRRR##.......",
+              "...####.........",
+              "................",
+              "................",
+              "................",
+              "................"
+          ], False)
+
+          # Кованая кирка
+
+          save_texture("forged_pickaxe", [
+              "....#######.....",
+              "...#WLLLLSS#....",
+              "..#LS####DLS#...",
+              ".#LS#...#GGLS#..",
+              ".#S#...#GYG#LS#.",
+              ".##....#TG#.#S#.",
+              "......#bT#...##.",
+              ".....#bT#.......",
+              "....#bT#........",
+              "...#bT#.........",
+              "..#bT#..........",
+              ".#bT#...........",
+              "#bT#............",
+              "#GG#............",
+              ".##.............",
+              "................"
+          ])
+
+          # Кованый топор
+
+          save_texture("forged_axe", [
+              ".......####.....",
+              "......#WLLS#....",
+              ".....#WLLSSS#...",
+              "....#WLLSSDDS#..",
+              "....#LLSDGGDS#..",
+              ".....#SDGYGDS#..",
+              "......#GG#DS#...",
+              ".....#bT#..#....",
+              "....#bT#........",
+              "...#bT#.........",
+              "..#bT#..........",
+              ".#bT#...........",
+              "#bT#............",
+              "#GG#............",
+              ".##.............",
+              "................"
+          ])
+
+          print("All custom textures created.")
+          PY
+
+      - name: Create translations
+        shell: bash
+        run: |
+          cd project/src/main/resources/assets/legendforge/lang
+
+          cat > ru_ru.json <<'EOF'
           {
             "item.legendforge.smithing_hammer": "Кузнечный молот",
-            "item.legendforge.metal_blank": "Металлическая заготовка"
+            "item.legendforge.metal_blank": "Металлическая заготовка",
+            "item.legendforge.forged_pickaxe": "Кованая кирка",
+            "item.legendforge.forged_axe": "Кованый топор"
           }
           EOF
 
-          cat > assets/legendforge/lang/en_us.json <<'EOF'
+          cat > en_us.json <<'EOF'
           {
             "item.legendforge.smithing_hammer": "Smithing Hammer",
-            "item.legendforge.metal_blank": "Metal Blank"
+            "item.legendforge.metal_blank": "Metal Blank",
+            "item.legendforge.forged_pickaxe": "Forged Pickaxe",
+            "item.legendforge.forged_axe": "Forged Axe"
           }
           EOF
 
-          cat > assets/legendforge/models/item/smithing_hammer.json <<'EOF'
-          {
-            "parent": "minecraft:item/handheld",
-            "textures": {
-              "layer0": "minecraft:item/iron_axe"
-            }
-          }
-          EOF
+      - name: Create crafting recipes
+        shell: bash
+        run: |
+          cd project/src/main/resources/data/legendforge/recipes
 
-          cat > assets/legendforge/models/item/metal_blank.json <<'EOF'
-          {
-            "parent": "minecraft:item/generated",
-            "textures": {
-              "layer0": "minecraft:item/copper_ingot"
-            }
-          }
-          EOF
-
-          cat > data/legendforge/recipes/smithing_hammer.json <<'EOF'
+          cat > smithing_hammer.json <<'EOF'
           {
             "type": "minecraft:crafting_shaped",
+            "category": "equipment",
             "pattern": [
               "III",
               "ISI",
@@ -621,15 +1431,118 @@ jobs:
           }
           EOF
 
-      - name: Build Minecraft mod
+      - name: Validate resource files
+        shell: bash
         run: |
-          cd project
-          ./gradlew build --no-daemon --stacktrace
+          cd project/src/main/resources
 
-      - name: Upload mod
+          python3 <<'PY'
+          import json
+          import struct
+
+          from pathlib import Path
+
+          for path in Path(".").rglob("*.json"):
+              json.loads(path.read_text(encoding="utf-8"))
+              print("Valid JSON:", path)
+
+          json.loads(
+              Path("pack.mcmeta").read_text(encoding="utf-8")
+          )
+
+          for path in Path(".").rglob("*.png"):
+              data = path.read_bytes()
+
+              assert data.startswith(b"\x89PNG\r\n\x1a\n")
+
+              width, height = struct.unpack(">II", data[16:24])
+
+              assert width == 16
+              assert height == 16
+
+              print("Valid PNG:", path)
+          PY
+
+      - name: Build Minecraft Forge mod
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd project
+
+          ./gradlew clean build \
+            --no-daemon \
+            --stacktrace
+
+      - name: Verify compiled JAR
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd project
+
+          python3 <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          jar = Path("build/libs/legendforge-0.2.0.jar")
+
+          assert jar.is_file(), "JAR file not found"
+
+          required = [
+              "META-INF/mods.toml",
+              "com/legendforge/LegendForge.class",
+              "com/legendforge/ModItems.class",
+              "com/legendforge/ForgingEvents.class",
+              "com/legendforge/MetalBlankItem.class",
+              "com/legendforge/SmithingSkill.class",
+              "com/legendforge/ForgedTools.class",
+              "assets/legendforge/textures/item/smithing_hammer.png",
+              "assets/legendforge/textures/item/metal_blank.png",
+              "assets/legendforge/textures/item/forged_pickaxe.png",
+              "assets/legendforge/textures/item/forged_axe.png",
+              "assets/legendforge/lang/ru_ru.json",
+              "data/legendforge/recipes/smithing_hammer.json"
+          ]
+
+          with ZipFile(jar) as archive:
+              names = set(archive.namelist())
+
+              for name in required:
+                  assert name in names, "Missing: " + name
+
+              assert archive.testzip() is None
+
+          print("JAR structure verified successfully.")
+          PY
+
+      - name: Downloadable Minecraft mod
         uses: actions/upload-artifact@v4
         with:
-          name: LegendForge-1.20.1
-          path: project/build/libs/legendforge-*.jar
+          name: LegendForge-0.2.0-Minecraft-1.20.1
+          path: project/build/libs/legendforge-0.2.0.jar
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Downloadable source code
+        uses: actions/upload-artifact@v4
+        with:
+          name: LegendForge-0.2.0-Sources
+          path: |
+            project/src
+            project/build.gradle
+            project/settings.gradle
+            project/gradle.properties
+            project/gradle
+            project/gradlew
+            project/gradlew.bat
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Downloadable textures
+        uses: actions/upload-artifact@v4
+        with:
+          name: LegendForge-0.2.0-Textures
+          path: project/src/main/resources/assets/legendforge/textures/item/
           if-no-files-found: error
           retention-days: 30
