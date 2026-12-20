@@ -12,14 +12,23 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
+
+      # ============================================
+      # УСТАНОВКА JAVA
+      # ============================================
+
       - name: Install Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
+      # ============================================
+      # ЗАГРУЗКА FORGE
+      # ============================================
 
       - name: Download Forge 1.20.1
         shell: bash
@@ -46,6 +55,10 @@ jobs:
           mkdir -p src/main/resources/assets/legendforge/textures/item
           mkdir -p src/main/resources/data/legendforge/recipes
 
+      # ============================================
+      # НАСТРОЙКА ПРОЕКТА
+      # ============================================
+
       - name: Configure Forge project
         shell: bash
         run: |
@@ -70,10 +83,10 @@ jobs:
           mod_id=legendforge
           mod_name=Legend of the Forge
           mod_license=All Rights Reserved
-          mod_version=0.2.0
+          mod_version=0.3.0
           mod_group_id=com.legendforge
           mod_authors=Legend Forge Team
-          mod_description=Fantasy blacksmithing and custom tools.
+          mod_description=Fantasy blacksmithing and Sakura weapons.
           EOF
 
           cat > src/main/resources/META-INF/mods.toml <<'EOF'
@@ -83,13 +96,15 @@ jobs:
 
           [[mods]]
           modId="legendforge"
-          version="0.2.0"
+          version="0.3.0"
           displayName="Легенда Горна"
           authors="Legend Forge Team"
           description='''
-          Фэнтезийное кузнечное дело.
-          Нагрев металла, ковка инструментов,
-          закалка и развитие мастерства.
+          Цветущая сталь.
+
+          Реалистичная ковка, нагрев металла,
+          закалка, заточка, уникальные инструменты,
+          Катана Сакуры и мастерство кузнеца.
           '''
 
           [[dependencies.legendforge]]
@@ -111,12 +126,16 @@ jobs:
           {
             "pack": {
               "pack_format": 15,
-              "description": "Legend of the Forge Resources"
+              "description": "Legend of the Forge 0.3.0"
             }
           }
           EOF
 
-      - name: Create main mod class
+      # ============================================
+      # ГЛАВНЫЙ КЛАСС МОДА
+      # ============================================
+
+      - name: Create LegendForge main class
         shell: bash
         run: |
           cd project/src/main/java/com/legendforge
@@ -136,13 +155,15 @@ jobs:
 
               public LegendForge() {
 
-                  IEventBus bus =
+                  IEventBus modBus =
                       FMLJavaModLoadingContext.get()
                           .getModEventBus();
 
-                  ModItems.ITEMS.register(bus);
+                  ModItems.ITEMS.register(modBus);
 
-                  bus.addListener(ModItems::creativeTab);
+                  modBus.addListener(
+                      ModItems::creativeTab
+                  );
 
                   MinecraftForge.EVENT_BUS.register(
                       new ForgingEvents()
@@ -151,7 +172,11 @@ jobs:
           }
           EOF
 
-      - name: Register custom items
+      # ============================================
+      # РЕГИСТРАЦИЯ ПРЕДМЕТОВ
+      # ============================================
+
+      - name: Register items and weapons
         shell: bash
         run: |
           cd project/src/main/java/com/legendforge
@@ -180,10 +205,7 @@ jobs:
               public static final RegistryObject<Item> HAMMER =
                   ITEMS.register(
                       "smithing_hammer",
-                      () -> new Item(
-                          new Item.Properties()
-                              .durability(500)
-                      )
+                      () -> new SmithingHammerItem()
                   );
 
               // Металлическая заготовка
@@ -191,10 +213,7 @@ jobs:
               public static final RegistryObject<Item> BLANK =
                   ITEMS.register(
                       "metal_blank",
-                      () -> new MetalBlankItem(
-                          new Item.Properties()
-                              .stacksTo(1)
-                      )
+                      () -> new MetalBlankItem()
                   );
 
               // Кованая кирка
@@ -207,8 +226,12 @@ jobs:
                           1,
                           -2.8F,
                           new Item.Properties()
-                              .durability(450)
-                      ) {}
+                      ) {
+                          @Override
+                          public int getMaxDamage(ItemStack stack) {
+                              return 450;
+                          }
+                      }
                   );
 
               // Кованый топор
@@ -221,11 +244,31 @@ jobs:
                           6.0F,
                           -3.1F,
                           new Item.Properties()
-                              .durability(450)
-                      ) {}
+                      ) {
+                          @Override
+                          public int getMaxDamage(ItemStack stack) {
+                              return 450;
+                          }
+                      }
                   );
 
-              // Добавление предметов в творческий режим
+              // Незаточенный клинок
+
+              public static final RegistryObject<Item> KATANA_BLADE =
+                  ITEMS.register(
+                      "katana_blade",
+                      () -> new KatanaBladeItem()
+                  );
+
+              // Катана Сакуры
+
+              public static final RegistryObject<Item> SAKURA_KATANA =
+                  ITEMS.register(
+                      "sakura_katana",
+                      SakuraKatanaItem::new
+                  );
+
+              // Творческий режим
 
               public static void creativeTab(
                   BuildCreativeModeTabContentsEvent event
@@ -243,12 +286,178 @@ jobs:
                       .equals(CreativeModeTabs.INGREDIENTS)) {
 
                       event.accept(BLANK.get());
+                      event.accept(KATANA_BLADE.get());
+                  }
+
+                  if (event.getTabKey()
+                      .equals(CreativeModeTabs.COMBAT)) {
+
+                      event.accept(SAKURA_KATANA.get());
                   }
               }
           }
           EOF
 
-      - name: Create metal temperature system
+      # ============================================
+      # КУЗНЕЧНЫЙ МОЛОТ
+      # ============================================
+
+      - name: Create smithing hammer
+        shell: bash
+        run: |
+          cd project/src/main/java/com/legendforge
+
+          cat > SmithingHammerItem.java <<'EOF'
+          package com.legendforge;
+
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.world.InteractionHand;
+          import net.minecraft.world.InteractionResultHolder;
+          import net.minecraft.world.entity.player.Player;
+          import net.minecraft.world.item.Item;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.TooltipFlag;
+          import net.minecraft.world.level.Level;
+
+          import java.util.List;
+
+          public class SmithingHammerItem extends Item {
+
+              public SmithingHammerItem() {
+                  super(
+                      new Item.Properties()
+                          .durability(500)
+                  );
+              }
+
+              @Override
+              public void appendHoverText(
+                  ItemStack stack,
+                  Level level,
+                  List<Component> tooltip,
+                  TooltipFlag flag
+              ) {
+
+                  tooltip.add(
+                      Component.literal(
+                          "§6Инструмент кузнеца"
+                      )
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§7Используется для ковки металла"
+                      )
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§eПКМ по наковальне — удар"
+                      )
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§bShift + ПКМ в воздух — мастерство"
+                      )
+                  );
+              }
+
+              @Override
+              public InteractionResultHolder<ItemStack> use(
+                  Level level,
+                  Player player,
+                  InteractionHand hand
+              ) {
+
+                  ItemStack stack =
+                      player.getItemInHand(hand);
+
+                  if (!player.isShiftKeyDown()) {
+                      return InteractionResultHolder.pass(stack);
+                  }
+
+                  if (!level.isClientSide) {
+
+                      int xp =
+                          SmithingSkill.getXP(player);
+
+                      int skill =
+                          SmithingSkill.getLevel(player);
+
+                      String rank =
+                          SmithingSkill.getRank(player);
+
+                      int progress =
+                          skill >= 100 ? 100 : xp % 100;
+
+                      player.displayClientMessage(
+                          Component.literal(
+                              "§6════════════════════"
+                          ),
+                          false
+                      );
+
+                      player.displayClientMessage(
+                          Component.literal(
+                              "§eКУЗНЕЧНОЕ МАСТЕРСТВО"
+                          ),
+                          false
+                      );
+
+                      player.displayClientMessage(
+                          Component.literal(
+                              "§7Звание: §6" + rank
+                          ),
+                          false
+                      );
+
+                      player.displayClientMessage(
+                          Component.literal(
+                              "§7Уровень: §b"
+                              + skill + "/100"
+                          ),
+                          false
+                      );
+
+                      player.displayClientMessage(
+                          Component.literal(
+                              "§7Общий опыт: §a" + xp
+                          ),
+                          false
+                      );
+
+                      player.displayClientMessage(
+                          Component.literal(
+                              skill >= 100
+                                  ? "§6Максимальный уровень!"
+                                  : "§7Прогресс: §a"
+                                      + progress + "/100"
+                          ),
+                          false
+                      );
+
+                      player.displayClientMessage(
+                          Component.literal(
+                              "§6════════════════════"
+                          ),
+                          false
+                      );
+                  }
+
+                  return InteractionResultHolder.sidedSuccess(
+                      stack,
+                      level.isClientSide
+                  );
+              }
+          }
+          EOF
+
+      # ============================================
+      # ТЕМПЕРАТУРА И ЗАГОТОВКА
+      # ============================================
+
+      - name: Create dynamic metal temperature
         shell: bash
         run: |
           cd project/src/main/java/com/legendforge
@@ -271,8 +480,12 @@ jobs:
               public static final int MIN_TEMP = 600;
               public static final int MAX_PROGRESS = 8;
 
-              public MetalBlankItem(Properties properties) {
-                  super(properties);
+              public MetalBlankItem() {
+
+                  super(
+                      new Item.Properties()
+                          .stacksTo(1)
+                  );
               }
 
               public static int getTemperature(
@@ -291,12 +504,13 @@ jobs:
                       time - tag.getLong("LastHeat")
                   );
 
-                  int original = Math.min(
-                      MAX_TEMP,
-                      tag.getInt("Temperature")
+                  int original = Math.max(
+                      20,
+                      Math.min(
+                          MAX_TEMP,
+                          tag.getInt("Temperature")
+                      )
                   );
-
-                  // Остывание на 10 градусов в секунду
 
                   return (int) Math.max(
                       20L,
@@ -310,7 +524,8 @@ jobs:
                   long time
               ) {
 
-                  CompoundTag tag = stack.getOrCreateTag();
+                  CompoundTag tag =
+                      stack.getOrCreateTag();
 
                   tag.putInt(
                       "Temperature",
@@ -323,7 +538,9 @@ jobs:
                   tag.putLong("LastHeat", time);
               }
 
-              public static int getProgress(ItemStack stack) {
+              public static int getProgress(
+                  ItemStack stack
+              ) {
 
                   CompoundTag tag = stack.getTag();
 
@@ -340,6 +557,28 @@ jobs:
                   );
               }
 
+              public static String getToolName(
+                  ItemStack stack
+              ) {
+
+                  CompoundTag tag = stack.getTag();
+
+                  if (tag == null) {
+                      return "Не выбрано";
+                  }
+
+                  return switch (tag.getString("Tool")) {
+
+                      case "axe" -> "Топор";
+
+                      case "katana" -> "Катана Сакуры";
+
+                      case "pickaxe" -> "Кирка";
+
+                      default -> "Не выбрано";
+                  };
+              }
+
               @Override
               public void appendHoverText(
                   ItemStack stack,
@@ -352,46 +591,38 @@ jobs:
                       return;
                   }
 
-                  CompoundTag tag = stack.getTag();
-
-                  if (tag == null || !tag.contains("Tool")) {
-
-                      tooltip.add(
-                          Component.literal(
-                              "§7Нагрей заготовку в доменной печи"
-                          )
+                  int temperature =
+                      getTemperature(
+                          stack,
+                          level.getGameTime()
                       );
 
-                      return;
-                  }
-
-                  int temp = getTemperature(
-                      stack,
-                      level.getGameTime()
-                  );
-
-                  int progress = getProgress(stack);
-
-                  String tool =
-                      tag.getString("Tool").equals("axe")
-                      ? "Топор"
-                      : "Кирка";
+                  int progress =
+                      getProgress(stack);
 
                   String color;
 
-                  if (temp >= 1000) {
-                      color = "§c";
-                  } else if (temp >= 800) {
-                      color = "§6";
-                  } else if (temp >= 600) {
+                  if (temperature >= 1000) {
+
                       color = "§e";
+
+                  } else if (temperature >= 800) {
+
+                      color = "§6";
+
+                  } else if (temperature >= 600) {
+
+                      color = "§c";
+
                   } else {
+
                       color = "§7";
                   }
 
                   tooltip.add(
                       Component.literal(
-                          "§bИзделие: " + tool
+                          "§7Изделие: §b"
+                          + getToolName(stack)
                       )
                   );
 
@@ -404,31 +635,36 @@ jobs:
                   tooltip.add(
                       Component.literal(
                           "§7Температура: "
-                          + color + temp + "°C"
+                          + color
+                          + temperature
+                          + "°C"
                       )
                   );
 
                   tooltip.add(
                       Component.literal(
-                          "§eКовка: "
+                          "§eОбработка: "
                           + progress + "/8"
                       )
                   );
 
                   String bar =
-                      "§a" + "█".repeat(progress)
+                      "§a"
+                      + "█".repeat(progress)
                       + "§8"
-                      + "░".repeat(MAX_PROGRESS - progress);
+                      + "░".repeat(
+                          MAX_PROGRESS - progress
+                      );
 
                   tooltip.add(
                       Component.literal(bar)
                   );
 
-                  if (temp < MIN_TEMP) {
+                  if (temperature < MIN_TEMP) {
 
                       tooltip.add(
                           Component.literal(
-                              "§cНеобходим повторный нагрев"
+                              "§cНеобходим нагрев"
                           )
                       );
 
@@ -452,7 +688,301 @@ jobs:
           }
           EOF
 
-      - name: Create blacksmith experience system
+      # ============================================
+      # ДИНАМИЧЕСКОЕ ИЗМЕНЕНИЕ ТЕКСТУР
+      # ============================================
+
+      - name: Create client temperature models
+        shell: bash
+        run: |
+          cd project/src/main/java/com/legendforge
+
+          cat > ClientSetup.java <<'EOF'
+          package com.legendforge;
+
+          import net.minecraft.client.renderer.item.ItemProperties;
+          import net.minecraft.resources.ResourceLocation;
+          import net.minecraftforge.api.distmarker.Dist;
+          import net.minecraftforge.eventbus.api.SubscribeEvent;
+          import net.minecraftforge.fml.common.Mod;
+          import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
+
+          @Mod.EventBusSubscriber(
+              modid = LegendForge.MOD_ID,
+              bus = Mod.EventBusSubscriber.Bus.MOD,
+              value = Dist.CLIENT
+          )
+          public final class ClientSetup {
+
+              private ClientSetup() {}
+
+              @SubscribeEvent
+              public static void onClientSetup(
+                  FMLClientSetupEvent event
+              ) {
+
+                  event.enqueueWork(() -> {
+
+                      ItemProperties.register(
+                          ModItems.BLANK.get(),
+                          new ResourceLocation(
+                              LegendForge.MOD_ID,
+                              "temperature"
+                          ),
+                          (stack, level, entity, seed) -> {
+
+                              long time;
+
+                              if (level != null) {
+
+                                  time = level.getGameTime();
+
+                              } else if (entity != null) {
+
+                                  time = entity.level()
+                                      .getGameTime();
+
+                              } else {
+
+                                  return 0.0F;
+                              }
+
+                              int temperature =
+                                  MetalBlankItem.getTemperature(
+                                      stack,
+                                      time
+                                  );
+
+                              if (temperature >= 1000) {
+                                  return 1.0F;
+                              }
+
+                              if (temperature >= 800) {
+                                  return 0.7F;
+                              }
+
+                              if (temperature >= 600) {
+                                  return 0.4F;
+                              }
+
+                              return 0.0F;
+                          }
+                      );
+                  });
+              }
+          }
+          EOF
+
+      # ============================================
+      # НЕЗАТОЧЕННЫЙ КЛИНОК
+      # ============================================
+
+      - name: Create unsharpened katana blade
+        shell: bash
+        run: |
+          cd project/src/main/java/com/legendforge
+
+          cat > KatanaBladeItem.java <<'EOF'
+          package com.legendforge;
+
+          import net.minecraft.nbt.CompoundTag;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.world.item.Item;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.TooltipFlag;
+          import net.minecraft.world.level.Level;
+
+          import java.util.List;
+
+          public class KatanaBladeItem extends Item {
+
+              public static final int MAX_SHARPEN = 5;
+
+              public KatanaBladeItem() {
+                  super(
+                      new Item.Properties()
+                          .stacksTo(1)
+                  );
+              }
+
+              public static int getProgress(ItemStack stack) {
+
+                  CompoundTag tag = stack.getTag();
+
+                  if (tag == null) {
+                      return 0;
+                  }
+
+                  return Math.max(
+                      0,
+                      Math.min(
+                          MAX_SHARPEN,
+                          tag.getInt("SharpenProgress")
+                      )
+                  );
+              }
+
+              @Override
+              public void appendHoverText(
+                  ItemStack stack,
+                  Level level,
+                  List<Component> tooltip,
+                  TooltipFlag flag
+              ) {
+
+                  int progress = getProgress(stack);
+
+                  tooltip.add(
+                      Component.literal(
+                          "§dКлинок Катаны Сакуры"
+                      )
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§7Материал: §fЖелезо"
+                      )
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§eЗаточка: "
+                          + progress + "/5"
+                      )
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§a"
+                          + "█".repeat(progress)
+                          + "§8"
+                          + "░".repeat(
+                              MAX_SHARPEN - progress
+                          )
+                      )
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§7Используй ПКМ по точилу"
+                      )
+                  );
+              }
+          }
+          EOF
+
+      # ============================================
+      # КАТАНА САКУРЫ
+      # ============================================
+
+      - name: Create Sakura Katana
+        shell: bash
+        run: |
+          cd project/src/main/java/com/legendforge
+
+          cat > SakuraKatanaItem.java <<'EOF'
+          package com.legendforge;
+
+          import net.minecraft.core.particles.ParticleTypes;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.server.level.ServerLevel;
+          import net.minecraft.world.entity.LivingEntity;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.SwordItem;
+          import net.minecraft.world.item.Tiers;
+          import net.minecraft.world.item.TooltipFlag;
+          import net.minecraft.world.level.Level;
+
+          import java.util.List;
+
+          public class SakuraKatanaItem extends SwordItem {
+
+              public SakuraKatanaItem() {
+
+                  super(
+                      Tiers.IRON,
+                      5,
+                      -2.2F,
+                      new Properties()
+                  );
+              }
+
+              @Override
+              public int getMaxDamage(ItemStack stack) {
+                  return 650;
+              }
+
+              @Override
+              public boolean hurtEnemy(
+                  ItemStack stack,
+                  LivingEntity target,
+                  LivingEntity attacker
+              ) {
+
+                  if (target.level()
+                      instanceof ServerLevel level) {
+
+                      level.sendParticles(
+                          ParticleTypes.CHERRY_LEAVES,
+                          target.getX(),
+                          target.getY() + 1.0,
+                          target.getZ(),
+                          12,
+                          0.35,
+                          0.4,
+                          0.35,
+                          0.03
+                      );
+                  }
+
+                  return super.hurtEnemy(
+                      stack,
+                      target,
+                      attacker
+                  );
+              }
+
+              @Override
+              public void appendHoverText(
+                  ItemStack stack,
+                  Level level,
+                  List<Component> tooltip,
+                  TooltipFlag flag
+              ) {
+
+                  super.appendHoverText(
+                      stack,
+                      level,
+                      tooltip,
+                      flag
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§dЦветущая сталь"
+                      )
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§7Клинок, вдохновлённый цветением сакуры."
+                      )
+                  );
+
+                  tooltip.add(
+                      Component.literal(
+                          "§dПри ударе появляются лепестки."
+                      )
+                  );
+              }
+          }
+          EOF
+
+      # ============================================
+      # ПРОКАЧКА КУЗНЕЦА
+      # ============================================
+
+      - name: Create blacksmith skill system
         shell: bash
         run: |
           cd project/src/main/java/com/legendforge
@@ -469,6 +999,8 @@ jobs:
 
               private static final String XP_KEY =
                   "legendforge_smithing_xp";
+
+              public static final int MAX_LEVEL = 100;
 
               public static int getXP(Player player) {
 
@@ -487,7 +1019,7 @@ jobs:
               public static int getLevel(Player player) {
 
                   return Math.min(
-                      100,
+                      MAX_LEVEL,
                       1 + getXP(player) / 100
                   );
               }
@@ -497,21 +1029,30 @@ jobs:
                   int amount
               ) {
 
+                  if (amount <= 0) {
+                      return;
+                  }
+
                   CompoundTag data =
                       player.getPersistentData();
 
                   CompoundTag saved =
                       data.getCompound("PlayerPersisted");
 
-                  int experience =
-                      Math.min(
-                          10000,
-                          getXP(player) + amount
-                      );
+                  int experience = (int) Math.min(
+                      10000L,
+                      (long) getXP(player) + amount
+                  );
 
-                  saved.putInt(XP_KEY, experience);
+                  saved.putInt(
+                      XP_KEY,
+                      experience
+                  );
 
-                  data.put("PlayerPersisted", saved);
+                  data.put(
+                      "PlayerPersisted",
+                      saved
+                  );
               }
 
               public static String getRank(Player player) {
@@ -547,7 +1088,11 @@ jobs:
           }
           EOF
 
-      - name: Create quality and tool system
+      # ============================================
+      # СИСТЕМА КАЧЕСТВА ИЗДЕЛИЙ
+      # ============================================
+
+      - name: Create forged item quality system
         shell: bash
         run: |
           cd project/src/main/java/com/legendforge
@@ -569,73 +1114,85 @@ jobs:
 
               public static ItemStack create(
                   Player player,
-                  boolean axe
+                  String type
               ) {
 
+                  boolean katana = type.equals("katana");
+                  boolean axe = type.equals("axe");
+
                   ItemStack item = new ItemStack(
-                      axe
-                          ? ModItems.AXE.get()
-                          : ModItems.PICKAXE.get()
+                      katana
+                          ? ModItems.SAKURA_KATANA.get()
+                          : axe
+                              ? ModItems.AXE.get()
+                              : ModItems.PICKAXE.get()
                   );
 
-                  int skill = SmithingSkill.getLevel(player);
+                  int skill =
+                      SmithingSkill.getLevel(player);
 
-                  int roll = player.getRandom().nextInt(100)
+                  int roll =
+                      player.getRandom().nextInt(100)
                       + skill / 5;
 
                   String quality;
                   String color;
 
-                  int efficiency;
+                  int power;
                   int durability;
 
                   if (roll >= 99) {
 
                       quality = "Легендарное";
                       color = "§6";
-                      efficiency = 5;
+                      power = 5;
                       durability = 3;
 
                   } else if (roll >= 94) {
 
                       quality = "Эпическое";
                       color = "§d";
-                      efficiency = 4;
+                      power = 4;
                       durability = 3;
 
                   } else if (roll >= 80) {
 
                       quality = "Редкое";
                       color = "§b";
-                      efficiency = 3;
+                      power = 3;
                       durability = 2;
 
                   } else if (roll >= 50) {
 
                       quality = "Хорошее";
                       color = "§a";
-                      efficiency = 2;
+                      power = 2;
                       durability = 2;
 
                   } else {
 
                       quality = "Обычное";
                       color = "§f";
-                      efficiency = 1;
+                      power = 1;
                       durability = 1;
                   }
 
-                  String name = axe
-                      ? "Кованый топор"
-                      : "Кованая кирка";
+                  String name =
+                      katana
+                          ? "Катана Сакуры"
+                          : axe
+                              ? "Кованый топор"
+                              : "Кованая кирка";
 
                   item.setHoverName(
                       Component.literal(color + name)
                   );
 
                   item.enchant(
-                      Enchantments.BLOCK_EFFICIENCY,
-                      efficiency
+                      katana
+                          ? Enchantments.SHARPNESS
+                          : Enchantments.BLOCK_EFFICIENCY,
+                      power
                   );
 
                   item.enchant(
@@ -643,31 +1200,50 @@ jobs:
                       durability
                   );
 
-                  CompoundTag tag = item.getOrCreateTag();
+                  CompoundTag tag =
+                      item.getOrCreateTag();
 
-                  tag.putBoolean("LegendForged", true);
+                  tag.putBoolean(
+                      "LegendForged",
+                      true
+                  );
 
                   tag.putString(
                       "Blacksmith",
                       player.getGameProfile().getName()
                   );
 
-                  tag.putString("ForgeQuality", quality);
+                  tag.putString(
+                      "ForgeQuality",
+                      quality
+                  );
 
                   tag.putUUID(
                       "BlacksmithUUID",
                       player.getUUID()
                   );
 
+                  tag.putInt(
+                      "SmithingLevel",
+                      skill
+                  );
+
                   ListTag lore = new ListTag();
 
                   String[] descriptions = {
+
                       "§6Ручная работа",
+
                       "§7Материал: §fЖелезо",
-                      "§7Качество: " + color + quality,
+
+                      "§7Качество: "
+                          + color + quality,
+
                       "§7Кузнец: §e"
                           + player.getGameProfile().getName(),
+
                       "§7Мастерство: §b" + skill,
+
                       "§8Легенда Горна"
                   };
 
@@ -690,7 +1266,11 @@ jobs:
           }
           EOF
 
-      - name: Create blacksmith mechanics
+      # ============================================
+      # ОСНОВНАЯ СИСТЕМА КОВКИ
+      # ============================================
+
+      - name: Create complete forging mechanics
         shell: bash
         run: |
           cd project/src/main/java/com/legendforge
@@ -733,13 +1313,82 @@ jobs:
 
               private static void give(
                   Player player,
-                  ItemStack stack
+                  ItemStack item
               ) {
 
-                  if (!player.getInventory().add(stack)) {
-                      player.drop(stack, false);
+                  if (!player.getInventory().add(item)) {
+                      player.drop(item, false);
                   }
               }
+
+              private static void reward(
+                  Player player,
+                  ServerLevel level,
+                  BlockPos pos,
+                  int amount
+              ) {
+
+                  int oldLevel =
+                      SmithingSkill.getLevel(player);
+
+                  int oldXP =
+                      SmithingSkill.getXP(player);
+
+                  SmithingSkill.addXP(
+                      player,
+                      amount
+                  );
+
+                  int newLevel =
+                      SmithingSkill.getLevel(player);
+
+                  int actualXP =
+                      SmithingSkill.getXP(player) - oldXP;
+
+                  if (actualXP > 0) {
+
+                      player.displayClientMessage(
+                          Component.literal(
+                              "§a+" + actualXP
+                              + " опыта кузнеца"
+                          ),
+                          false
+                      );
+                  }
+
+                  if (newLevel > oldLevel) {
+
+                      level.playSound(
+                          null,
+                          pos,
+                          SoundEvents.PLAYER_LEVELUP,
+                          SoundSource.PLAYERS,
+                          0.9F,
+                          1.1F
+                      );
+
+                      player.displayClientMessage(
+                          Component.literal(
+                              "§6Повышение уровня! §e"
+                              + newLevel
+                          ),
+                          false
+                      );
+                  }
+
+                  message(
+                      player,
+                      "§e" + SmithingSkill.getRank(player)
+                      + " §7| §bУровень: "
+                      + newLevel
+                      + " §7| §aОпыт: "
+                      + SmithingSkill.getXP(player)
+                  );
+              }
+
+              // ==================================
+              // ОБРАБОТКА НАЖАТИЯ ПКМ
+              // ==================================
 
               @SubscribeEvent
               public void onRightClick(
@@ -789,7 +1438,14 @@ jobs:
                       state.is(Blocks.WATER_CAULDRON)
                       && main.is(ModItems.BLANK.get());
 
-                  if (!furnace && !anvil && !water) {
+                  boolean grindstone =
+                      state.is(Blocks.GRINDSTONE)
+                      && main.is(ModItems.KATANA_BLADE.get());
+
+                  if (!furnace
+                      && !anvil
+                      && !water
+                      && !grindstone) {
                       return;
                   }
 
@@ -814,7 +1470,8 @@ jobs:
                           player,
                           level,
                           pos,
-                          main
+                          main,
+                          off
                       );
 
                   } else if (anvil) {
@@ -827,7 +1484,7 @@ jobs:
                           off
                       );
 
-                  } else {
+                  } else if (water) {
 
                       quenchMetal(
                           player,
@@ -837,14 +1494,28 @@ jobs:
                           main,
                           off
                       );
+
+                  } else if (grindstone) {
+
+                      sharpenBlade(
+                          player,
+                          level,
+                          pos,
+                          main
+                      );
                   }
               }
+
+              // ==================================
+              // НАГРЕВ МЕТАЛЛА
+              // ==================================
 
               private void heatMetal(
                   Player player,
                   ServerLevel level,
                   BlockPos pos,
-                  ItemStack main
+                  ItemStack main,
+                  ItemStack off
               ) {
 
                   long time = level.getGameTime();
@@ -855,7 +1526,7 @@ jobs:
 
                           message(
                               player,
-                              "§cНеобходимо 3 железных слитка!"
+                              "§cНужно 3 железных слитка!"
                           );
 
                           return;
@@ -869,12 +1540,26 @@ jobs:
 
                       tag.putInt("Progress", 0);
 
-                      tag.putString(
-                          "Tool",
-                          player.isShiftKeyDown()
-                              ? "axe"
-                              : "pickaxe"
-                      );
+                      if (off.is(Items.CHERRY_PLANKS)) {
+
+                          tag.putString(
+                              "Tool",
+                              "katana"
+                          );
+
+                          if (!player.getAbilities().instabuild) {
+                              off.shrink(1);
+                          }
+
+                      } else {
+
+                          tag.putString(
+                              "Tool",
+                              player.isShiftKeyDown()
+                                  ? "axe"
+                                  : "pickaxe"
+                          );
+                      }
 
                       MetalBlankItem.setTemperature(
                           blank,
@@ -886,7 +1571,18 @@ jobs:
                           main.shrink(3);
                       }
 
+                      String tool =
+                          MetalBlankItem.getToolName(blank);
+
                       give(player, blank);
+
+                      player.displayClientMessage(
+                          Component.literal(
+                              "§6Создана заготовка: §e"
+                              + tool
+                          ),
+                          false
+                      );
 
                   } else {
 
@@ -926,7 +1622,7 @@ jobs:
                       pos.getX() + 0.5,
                       pos.getY() + 1.1,
                       pos.getZ() + 0.5,
-                      12,
+                      14,
                       0.2, 0.1, 0.2,
                       0.03
                   );
@@ -936,6 +1632,10 @@ jobs:
                       "§6Металл нагрет до 1200°C!"
                   );
               }
+
+              // ==================================
+              // КОВКА НА НАКОВАЛЬНЕ
+              // ==================================
 
               private void hammerMetal(
                   Player player,
@@ -1038,7 +1738,8 @@ jobs:
 
                   message(
                       player,
-                      "§6Ковка: §e" + progress
+                      "§6Ковка: §e"
+                      + progress
                       + "/8 §7| §c"
                       + (temperature - 20)
                       + "°C"
@@ -1049,12 +1750,16 @@ jobs:
                       player.displayClientMessage(
                           Component.literal(
                               "§aКовка завершена! "
-                              + "Закали металл в котле."
+                              + "Закали металл в воде."
                           ),
                           false
                       );
                   }
               }
+
+              // ==================================
+              // ЗАКАЛКА МЕТАЛЛА
+              // ==================================
 
               private void quenchMetal(
                   Player player,
@@ -1094,29 +1799,55 @@ jobs:
                       return;
                   }
 
-                  if (!sticks.is(Items.STICK)
-                      || sticks.getCount() < 2) {
-
-                      message(
-                          player,
-                          "§eВозьми 2 палки во вторую руку!"
-                      );
-
-                      return;
-                  }
-
                   CompoundTag tag =
                       blank.getOrCreateTag();
 
-                  boolean axe =
-                      tag.getString("Tool").equals("axe");
+                  String type =
+                      tag.getString("Tool");
 
-                  ItemStack result =
-                      ForgedTools.create(player, axe);
+                  boolean katana =
+                      type.equals("katana");
+
+                  if (!katana) {
+
+                      if (!sticks.is(Items.STICK)
+                          || sticks.getCount() < 2) {
+
+                          message(
+                              player,
+                              "§eВозьми 2 палки во вторую руку!"
+                          );
+
+                          return;
+                      }
+                  }
+
+                  ItemStack result;
+
+                  if (katana) {
+
+                      result = new ItemStack(
+                          ModItems.KATANA_BLADE.get()
+                      );
+
+                      result.getOrCreateTag().putInt(
+                          "SharpenProgress",
+                          0
+                      );
+
+                  } else {
+
+                      result = ForgedTools.create(
+                          player,
+                          type
+                      );
+                  }
 
                   blank.shrink(1);
 
-                  if (!player.getAbilities().instabuild) {
+                  if (!katana
+                      && !player.getAbilities().instabuild) {
+
                       sticks.shrink(2);
                   }
 
@@ -1147,54 +1878,146 @@ jobs:
                       0.04
                   );
 
-                  int oldLevel =
-                      SmithingSkill.getLevel(player);
+                  if (katana) {
 
-                  SmithingSkill.addXP(player, 25);
+                      message(
+                          player,
+                          "§dКлинок закалён! "
+                          + "Теперь нужна заточка."
+                      );
 
-                  int newLevel =
-                      SmithingSkill.getLevel(player);
+                  } else {
+
+                      player.displayClientMessage(
+                          Component.literal(
+                              "§6Инструмент успешно выкован!"
+                          ),
+                          false
+                      );
+
+                      reward(
+                          player,
+                          level,
+                          pos,
+                          25
+                      );
+                  }
+              }
+
+              // ==================================
+              // ЗАТОЧКА КАТАНЫ
+              // ==================================
+
+              private void sharpenBlade(
+                  Player player,
+                  ServerLevel level,
+                  BlockPos pos,
+                  ItemStack blade
+              ) {
+
+                  if (player.getCooldowns()
+                      .isOnCooldown(
+                          ModItems.KATANA_BLADE.get()
+                      )) {
+                      return;
+                  }
+
+                  int progress =
+                      KatanaBladeItem.getProgress(blade);
+
+                  progress++;
+
+                  blade.getOrCreateTag().putInt(
+                      "SharpenProgress",
+                      progress
+                  );
+
+                  player.getCooldowns().addCooldown(
+                      ModItems.KATANA_BLADE.get(),
+                      10
+                  );
+
+                  level.playSound(
+                      null,
+                      pos,
+                      SoundEvents.GRINDSTONE_USE,
+                      SoundSource.BLOCKS,
+                      1.0F,
+                      1.1F
+                  );
+
+                  level.sendParticles(
+                      ParticleTypes.CRIT,
+                      pos.getX() + 0.5,
+                      pos.getY() + 0.9,
+                      pos.getZ() + 0.5,
+                      10,
+                      0.15, 0.15, 0.15,
+                      0.05
+                  );
+
+                  message(
+                      player,
+                      "§eЗаточка: §a"
+                      + progress + "/5"
+                  );
+
+                  if (progress <
+                      KatanaBladeItem.MAX_SHARPEN) {
+                      return;
+                  }
+
+                  ItemStack katana =
+                      ForgedTools.create(
+                          player,
+                          "katana"
+                      );
+
+                  blade.shrink(1);
+
+                  give(player, katana);
+
+                  level.playSound(
+                      null,
+                      pos,
+                      SoundEvents.PLAYER_LEVELUP,
+                      SoundSource.PLAYERS,
+                      0.7F,
+                      1.4F
+                  );
+
+                  level.sendParticles(
+                      ParticleTypes.CHERRY_LEAVES,
+                      pos.getX() + 0.5,
+                      pos.getY() + 1.5,
+                      pos.getZ() + 0.5,
+                      30,
+                      0.4, 0.4, 0.4,
+                      0.05
+                  );
 
                   player.displayClientMessage(
                       Component.literal(
-                          "§6Изделие готово! §a+25 опыта"
+                          "§dКатана Сакуры успешно создана!"
                       ),
                       false
                   );
 
-                  if (newLevel > oldLevel) {
-
-                      level.playSound(
-                          null,
-                          pos,
-                          SoundEvents.PLAYER_LEVELUP,
-                          SoundSource.PLAYERS,
-                          0.8F,
-                          1.1F
-                      );
-
-                      player.displayClientMessage(
-                          Component.literal(
-                              "§6Повышение уровня! §e"
-                              + newLevel
-                          ),
-                          false
-                      );
-                  }
-
-                  message(
+                  reward(
                       player,
-                      "§e" + SmithingSkill.getRank(player)
-                      + " §7| §bУровень: "
-                      + newLevel
-                      + " §7| §aОпыт: "
-                      + SmithingSkill.getXP(player)
+                      level,
+                      pos,
+                      75
                   );
               }
           }
           EOF
 
-      - name: Generate original PNG textures
+      # ============================================
+      # ГЕНЕРАЦИЯ ОРИГИНАЛЬНЫХ ТЕКСТУР
+      # ============================================
+
+      - name: Generate original pixel art textures
         shell: bash
         run: |
           cd project/src/main/resources
@@ -1206,10 +2029,10 @@ jobs:
 
           from pathlib import Path
 
-          root = Path("assets/legendforge")
+          assets = Path("assets/legendforge")
 
-          textures = root / "textures/item"
-          models = root / "models/item"
+          textures = assets / "textures/item"
+          models = assets / "models/item"
 
           palette = {
               ".": (0, 0, 0, 0),
@@ -1223,37 +2046,47 @@ jobs:
               "B": (90, 42, 26, 255),
               "b": (142, 78, 40, 255),
               "T": (202, 135, 70, 255),
-              "R": (151, 31, 23, 255),
-              "r": (220, 50, 17, 255),
-              "O": (255, 118, 20, 255),
-              "F": (255, 184, 39, 255),
-              "A": (255, 244, 157, 255)
+              "P": (255, 160, 205, 255),
+              "p": (180, 65, 119, 255),
+              "R": (164, 40, 25, 255),
+              "O": (255, 120, 20, 255)
           }
 
           def chunk(kind, data):
+
               return (
                   struct.pack(">I", len(data))
                   + kind
                   + data
                   + struct.pack(
                       ">I",
-                      zlib.crc32(kind + data) & 0xffffffff
+                      zlib.crc32(kind + data)
+                      & 0xffffffff
                   )
               )
 
-          def save_texture(name, rows, handheld=True):
+          def save_texture(
+              name,
+              rows,
+              colors=None,
+              handheld=True
+          ):
+
+              if colors is None:
+                  colors = palette
+
               assert len(rows) == 16, name
 
               raw = bytearray()
 
               for row in rows:
 
-                  assert len(row) == 16, (name, row)
+                  assert len(row) == 16, (name, row, len(row))
 
                   raw.append(0)
 
                   for pixel in row:
-                      raw.extend(palette[pixel])
+                      raw.extend(colors[pixel])
 
               png = b"\x89PNG\r\n\x1a\n"
 
@@ -1290,9 +2123,11 @@ jobs:
                   encoding="utf-8"
               )
 
-              print("Generated:", name)
+              print("Generated texture:", name)
 
-          # Кузнечный молот
+          # ===================================
+          # КУЗНЕЧНЫЙ МОЛОТ
+          # ===================================
 
           save_texture("smithing_hammer", [
               "......####......",
@@ -1313,28 +2148,9 @@ jobs:
               ".#.............."
           ])
 
-          # Раскалённая заготовка
-
-          save_texture("metal_blank", [
-              "................",
-              "................",
-              "................",
-              ".......#####....",
-              ".....##FFFFR#...",
-              "...##FAAAFFOR#..",
-              "..#OAAFFFOrR#...",
-              ".#OFFFFOOrRR#...",
-              ".#rOOOOrRRR#....",
-              ".#RrrrRRR##.....",
-              "..#RRRR##.......",
-              "...####.........",
-              "................",
-              "................",
-              "................",
-              "................"
-          ], False)
-
-          # Кованая кирка
+          # ===================================
+          # КОВАНАЯ КИРКА
+          # ===================================
 
           save_texture("forged_pickaxe", [
               "....#######.....",
@@ -1355,7 +2171,9 @@ jobs:
               "................"
           ])
 
-          # Кованый топор
+          # ===================================
+          # КОВАНЫЙ ТОПОР
+          # ===================================
 
           save_texture("forged_axe", [
               ".......####.....",
@@ -1376,10 +2194,180 @@ jobs:
               "................"
           ])
 
-          print("All custom textures created.")
+          # ===================================
+          # КАТАНА САКУРЫ
+          # ===================================
+
+          save_texture("sakura_katana", [
+              "..............##",
+              ".............#W#",
+              "............#WL#",
+              "...........#WL#.",
+              "..........#WL#..",
+              ".........#WL#...",
+              "........#WL#....",
+              ".......#WL#.....",
+              "......#WL#......",
+              "....#GWL#.......",
+              "....#YG#........",
+              "...#Pp#G#.......",
+              "..#pP#..........",
+              ".#Pp#...........",
+              "#GY#............",
+              ".##............."
+          ])
+
+          # ===================================
+          # НЕЗАТОЧЕННЫЙ КЛИНОК
+          # ===================================
+
+          save_texture("katana_blade", [
+              "..............##",
+              ".............#S#",
+              "............#LS#",
+              "...........#LS#.",
+              "..........#LS#..",
+              ".........#LS#...",
+              "........#LS#....",
+              ".......#LS#.....",
+              "......#LS#......",
+              ".....#LS#.......",
+              "....#SD#........",
+              "...#SD#.........",
+              "..#DD#..........",
+              ".#DD#...........",
+              ".###............",
+              "................"
+          ])
+
+          # ===================================
+          # ФОРМА МЕТАЛЛИЧЕСКОЙ ЗАГОТОВКИ
+          # ===================================
+
+          blank_grid = [
+              "................",
+              "................",
+              "................",
+              ".......#####....",
+              ".....##LLLLS#...",
+              "...##LWWWLLDS#..",
+              "..#LWWLLLDSD#...",
+              ".#LLLLLDSDSD#...",
+              ".#SLLLDSDDD#....",
+              ".#DSSSDDD##.....",
+              "..#DDDD##.......",
+              "...####.........",
+              "................",
+              "................",
+              "................",
+              "................"
+          ]
+
+          # Холодная заготовка
+
+          save_texture(
+              "blank_cold",
+              blank_grid,
+              palette,
+              False
+          )
+
+          # Красная заготовка
+
+          red_palette = dict(palette)
+
+          red_palette.update({
+              "W": (255, 127, 68, 255),
+              "L": (222, 64, 30, 255),
+              "S": (170, 39, 22, 255),
+              "D": (99, 24, 24, 255)
+          })
+
+          save_texture(
+              "blank_red",
+              blank_grid,
+              red_palette,
+              False
+          )
+
+          # Оранжевая заготовка
+
+          orange_palette = dict(palette)
+
+          orange_palette.update({
+              "W": (255, 218, 102, 255),
+              "L": (255, 151, 32, 255),
+              "S": (232, 81, 23, 255),
+              "D": (150, 37, 15, 255)
+          })
+
+          save_texture(
+              "blank_orange",
+              blank_grid,
+              orange_palette,
+              False
+          )
+
+          # Раскалённая заготовка
+
+          hot_palette = dict(palette)
+
+          hot_palette.update({
+              "W": (255, 255, 205, 255),
+              "L": (255, 216, 68, 255),
+              "S": (255, 143, 27, 255),
+              "D": (228, 66, 20, 255)
+          })
+
+          save_texture(
+              "blank_hot",
+              blank_grid,
+              hot_palette,
+              False
+          )
+
+          # Основная модель с изменяемой текстурой
+
+          metal_model = {
+              "parent": "minecraft:item/generated",
+              "textures": {
+                  "layer0": "legendforge:item/blank_cold"
+              },
+              "overrides": [
+                  {
+                      "predicate": {
+                          "legendforge:temperature": 0.4
+                      },
+                      "model": "legendforge:item/blank_red"
+                  },
+                  {
+                      "predicate": {
+                          "legendforge:temperature": 0.7
+                      },
+                      "model": "legendforge:item/blank_orange"
+                  },
+                  {
+                      "predicate": {
+                          "legendforge:temperature": 1.0
+                      },
+                      "model": "legendforge:item/blank_hot"
+                  }
+              ]
+          }
+
+          (models / "metal_blank.json").write_text(
+              json.dumps(metal_model, indent=2),
+              encoding="utf-8"
+          )
+
+          print("All textures generated successfully.")
           PY
 
-      - name: Create translations
+      # ============================================
+      # ПЕРЕВОДЫ
+      # ============================================
+
+      - name: Create Russian and English translations
         shell: bash
         run: |
           cd project/src/main/resources/assets/legendforge/lang
@@ -1389,7 +2377,9 @@ jobs:
             "item.legendforge.smithing_hammer": "Кузнечный молот",
             "item.legendforge.metal_blank": "Металлическая заготовка",
             "item.legendforge.forged_pickaxe": "Кованая кирка",
-            "item.legendforge.forged_axe": "Кованый топор"
+            "item.legendforge.forged_axe": "Кованый топор",
+            "item.legendforge.sakura_katana": "Катана Сакуры",
+            "item.legendforge.katana_blade": "Незаточенный клинок катаны"
           }
           EOF
 
@@ -1398,9 +2388,15 @@ jobs:
             "item.legendforge.smithing_hammer": "Smithing Hammer",
             "item.legendforge.metal_blank": "Metal Blank",
             "item.legendforge.forged_pickaxe": "Forged Pickaxe",
-            "item.legendforge.forged_axe": "Forged Axe"
+            "item.legendforge.forged_axe": "Forged Axe",
+            "item.legendforge.sakura_katana": "Sakura Katana",
+            "item.legendforge.katana_blade": "Unsharpened Katana Blade"
           }
           EOF
+
+      # ============================================
+      # РЕЦЕПТЫ
+      # ============================================
 
       - name: Create crafting recipes
         shell: bash
@@ -1430,878 +2426,12 @@ jobs:
             }
           }
           EOF
-      - name: Update 0.3.0 - Sakura Steel
-        shell: bash
-        run: |
-          set -euo pipefail
 
-          cd project
+      # ============================================
+      # ПРОВЕРКА РЕСУРСОВ
+      # ============================================
 
-          python3 <<'PY'
-          from pathlib import Path
-          import json
-          import struct
-          import zlib
-
-          java = Path("src/main/java/com/legendforge")
-          resources = Path("src/main/resources")
-          assets = resources / "assets/legendforge"
-
-          def read(path):
-              return path.read_text(encoding="utf-8")
-
-          def write(path, content):
-              path.parent.mkdir(parents=True, exist_ok=True)
-              path.write_text(content, encoding="utf-8")
-
-          def replace_once(text, old, new):
-              count = text.count(old)
-              if count != 1:
-                  raise RuntimeError(
-                      f"Expected one occurrence, found {count}: {old}"
-                  )
-              return text.replace(old, new, 1)
-
-          # ===========================================
-          # ОБНОВЛЕНИЕ ИНФОРМАЦИИ О МОДЕ
-          # ===========================================
-
-          metadata = resources / "META-INF/mods.toml"
-
-          content = read(metadata)
-
-          content = replace_once(
-              content,
-              'version="0.2.0"',
-              'version="0.3.0"'
-          )
-
-          write(metadata, content)
-
-          # ===========================================
-          # ПРЕДМЕТ: КАТАНА САКУРЫ
-          # ===========================================
-
-          katana = """
-          package com.legendforge;
-
-          import net.minecraft.core.particles.ParticleTypes;
-          import net.minecraft.server.level.ServerLevel;
-          import net.minecraft.world.entity.LivingEntity;
-          import net.minecraft.world.item.ItemStack;
-          import net.minecraft.world.item.SwordItem;
-          import net.minecraft.world.item.Tiers;
-
-          public class SakuraKatanaItem extends SwordItem {
-
-              public SakuraKatanaItem() {
-
-                  super(
-                      Tiers.IRON,
-                      5,
-                      -2.2F,
-                      new Properties()
-                  );
-              }
-
-              @Override
-              public int getMaxDamage(ItemStack stack) {
-                  return 650;
-              }
-
-              @Override
-              public boolean hurtEnemy(
-                  ItemStack stack,
-                  LivingEntity target,
-                  LivingEntity attacker
-              ) {
-
-                  if (target.level() instanceof ServerLevel level) {
-
-                      level.sendParticles(
-                          ParticleTypes.CHERRY_LEAVES,
-                          target.getX(),
-                          target.getY() + 1.0,
-                          target.getZ(),
-                          12,
-                          0.35,
-                          0.4,
-                          0.35,
-                          0.03
-                      );
-                  }
-
-                  return super.hurtEnemy(
-                      stack,
-                      target,
-                      attacker
-                  );
-              }
-          }
-          """
-
-          write(java / "SakuraKatanaItem.java", katana)
-
-          # ===========================================
-          # РЕГИСТРАЦИЯ НОВЫХ ПРЕДМЕТОВ
-          # ===========================================
-
-          path = java / "ModItems.java"
-
-          source = read(path)
-
-          marker = "public static void creativeTab("
-
-          registration = """
-              public static final RegistryObject<Item> SAKURA_KATANA =
-                  ITEMS.register(
-                      "sakura_katana",
-                      SakuraKatanaItem::new
-                  );
-
-              public static final RegistryObject<Item> KATANA_BLADE =
-                  ITEMS.register(
-                      "katana_blade",
-                      () -> new Item(
-                          new Item.Properties()
-                              .stacksTo(1)
-                      )
-                  );
-
-              public static void creativeTab("""
-
-          source = replace_once(
-              source,
-              marker,
-              registration
-          )
-
-          source = replace_once(
-              source,
-              "event.accept(BLANK.get());",
-              """event.accept(BLANK.get());
-                      event.accept(KATANA_BLADE.get());"""
-          )
-
-          source = replace_once(
-              source,
-              "if (event.getTabKey()",
-              "if (event.getTabKey()"
-          ) if source.count("if (event.getTabKey()") == 1 else source
-
-          marker = "BuildCreativeModeTabContentsEvent event"
-
-          pos = source.index(marker)
-          brace = source.index("{", pos)
-
-          source = (
-              source[:brace + 1]
-              + """
-                  if (event.getTabKey()
-                      .equals(CreativeModeTabs.COMBAT)) {
-
-                      event.accept(SAKURA_KATANA.get());
-                  }
-
-              """
-              + source[brace + 1:]
-          )
-
-          write(path, source)
-
-          # ===========================================
-          # ДИНАМИЧЕСКАЯ ТЕМПЕРАТУРА ТЕКСТУР
-          # ===========================================
-
-          client = """
-          package com.legendforge;
-
-          import net.minecraft.client.renderer.item.ItemProperties;
-          import net.minecraft.resources.ResourceLocation;
-          import net.minecraftforge.api.distmarker.Dist;
-          import net.minecraftforge.eventbus.api.SubscribeEvent;
-          import net.minecraftforge.fml.common.Mod;
-          import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
-
-          @Mod.EventBusSubscriber(
-              modid = LegendForge.MOD_ID,
-              bus = Mod.EventBusSubscriber.Bus.MOD,
-              value = Dist.CLIENT
-          )
-          public final class ClientSetup {
-
-              private ClientSetup() {}
-
-              @SubscribeEvent
-              public static void onClientSetup(
-                  FMLClientSetupEvent event
-              ) {
-
-                  event.enqueueWork(() -> {
-
-                      ItemProperties.register(
-                          ModItems.BLANK.get(),
-                          new ResourceLocation(
-                              "legendforge",
-                              "temperature"
-                          ),
-                          (stack, level, entity, seed) -> {
-
-                              long time;
-
-                              if (level != null) {
-                                  time = level.getGameTime();
-                              } else if (entity != null) {
-                                  time = entity.level().getGameTime();
-                              } else {
-                                  return 0.0F;
-                              }
-
-                              int temperature =
-                                  MetalBlankItem.getTemperature(
-                                      stack,
-                                      time
-                                  );
-
-                              if (temperature >= 1000) {
-                                  return 1.0F;
-                              }
-
-                              if (temperature >= 800) {
-                                  return 0.7F;
-                              }
-
-                              if (temperature >= 600) {
-                                  return 0.4F;
-                              }
-
-                              return 0.0F;
-                          }
-                      );
-                  });
-              }
-          }
-          """
-
-          write(java / "ClientSetup.java", client)
-
-          # ===========================================
-          # ОПИСАНИЕ ЗАГОТОВКИ КАТАНЫ
-          # ===========================================
-
-          path = java / "MetalBlankItem.java"
-
-          source = read(path)
-
-          start = source.index("String tool =")
-          end = source.index("String color;", start)
-
-          source = (
-              source[:start]
-              + """
-                  String tool = switch (tag.getString("Tool")) {
-                      case "axe" -> "Топор";
-                      case "katana" -> "Катана Сакуры";
-                      default -> "Кирка";
-                  };
-
-                  """
-              + source[end:]
-          )
-
-          write(path, source)
-
-          # ===========================================
-          # СИСТЕМА КАЧЕСТВА КАТАНЫ
-          # ===========================================
-
-          path = java / "ForgedTools.java"
-
-          source = read(path)
-
-          start = source.index("public static ItemStack create(")
-          end = source.index("int skill =", start)
-
-          source = (
-              source[:start]
-              + """
-              public static ItemStack create(
-                  Player player,
-                  boolean axe
-              ) {
-                  return createWeapon(
-                      player,
-                      axe ? "axe" : "pickaxe"
-                  );
-              }
-
-              public static ItemStack createWeapon(
-                  Player player,
-                  String type
-              ) {
-
-                  boolean katana = type.equals("katana");
-                  boolean axe = type.equals("axe");
-
-                  ItemStack item = new ItemStack(
-                      katana
-                          ? ModItems.SAKURA_KATANA.get()
-                          : axe
-                              ? ModItems.AXE.get()
-                              : ModItems.PICKAXE.get()
-                  );
-
-                  """
-              + source[end:]
-          )
-
-          start = source.index("String name = axe")
-          end = source.index("item.setHoverName(", start)
-
-          source = (
-              source[:start]
-              + """
-                  String name = katana
-                      ? "Катана Сакуры"
-                      : axe
-                          ? "Кованый топор"
-                          : "Кованая кирка";
-
-                  """
-              + source[end:]
-          )
-
-          source = replace_once(
-              source,
-              "Enchantments.BLOCK_EFFICIENCY,",
-              """katana
-                          ? Enchantments.SHARPNESS
-                          : Enchantments.BLOCK_EFFICIENCY,"""
-          )
-
-          write(path, source)
-
-          # ===========================================
-          # ИЗМЕНЕНИЕ ПРОЦЕССА КОВКИ
-          # ===========================================
-
-          path = java / "ForgingEvents.java"
-
-          source = read(path)
-
-          start = source.index(
-              'tag.putString(',
-              source.index("private void heatMetal(")
-          )
-
-          end = source.index(
-              "MetalBlankItem.setTemperature(",
-              start
-          )
-
-          source = (
-              source[:start]
-              + """
-                      ItemStack handle =
-                          player.getOffhandItem();
-
-                      if (handle.is(Items.CHERRY_PLANKS)) {
-
-                          tag.putString("Tool", "katana");
-
-                          if (!player.getAbilities().instabuild) {
-                              handle.shrink(1);
-                          }
-
-                      } else {
-
-                          tag.putString(
-                              "Tool",
-                              player.isShiftKeyDown()
-                                  ? "axe"
-                                  : "pickaxe"
-                          );
-                      }
-
-                      """
-              + source[end:]
-          )
-
-          # Второй этап: закалка незаточенного клинка
-
-          marker = "if (!sticks.is(Items.STICK)"
-
-          index = source.index(marker)
-
-          source = (
-              source[:index]
-              + """
-                  if (blank.getOrCreateTag()
-                      .getString("Tool").equals("katana")) {
-
-                      ItemStack blade =
-                          new ItemStack(ModItems.KATANA_BLADE.get());
-
-                      blank.shrink(1);
-
-                      LayeredCauldronBlock.lowerFillLevel(
-                          state,
-                          level,
-                          pos
-                      );
-
-                      give(player, blade);
-
-                      level.playSound(
-                          null,
-                          pos,
-                          SoundEvents.LAVA_EXTINGUISH,
-                          SoundSource.BLOCKS,
-                          1.0F,
-                          0.9F
-                      );
-
-                      level.sendParticles(
-                          ParticleTypes.CLOUD,
-                          pos.getX() + 0.5,
-                          pos.getY() + 1.0,
-                          pos.getZ() + 0.5,
-                          25,
-                          0.2, 0.25, 0.2,
-                          0.04
-                      );
-
-                      message(
-                          player,
-                          "§dКлинок закалён! Заточи его на точиле."
-                      );
-
-                      return;
-                  }
-
-                  """
-              + source[index:]
-          )
-
-          # Третий этап: заточка
-
-          marker = "if (!furnace && !anvil && !water)"
-
-          index = source.index(marker)
-
-          source = (
-              source[:index]
-              + """
-                  if (state.is(Blocks.GRINDSTONE)
-                      && main.is(ModItems.KATANA_BLADE.get())) {
-
-                      event.setCanceled(true);
-
-                      event.setCancellationResult(
-                          InteractionResult.SUCCESS
-                      );
-
-                      if (!(event.getLevel()
-                          instanceof ServerLevel server)) {
-                          return;
-                      }
-
-                      if (!server.mayInteract(player, pos)) {
-                          return;
-                      }
-
-                      if (player.getCooldowns()
-                          .isOnCooldown(ModItems.KATANA_BLADE.get())) {
-                          return;
-                      }
-
-                      CompoundTag data =
-                          main.getOrCreateTag();
-
-                      int progress =
-                          data.getInt("SharpenProgress") + 1;
-
-                      data.putInt(
-                          "SharpenProgress",
-                          progress
-                      );
-
-                      player.getCooldowns().addCooldown(
-                          ModItems.KATANA_BLADE.get(),
-                          10
-                      );
-
-                      server.playSound(
-                          null,
-                          pos,
-                          SoundEvents.GRINDSTONE_USE,
-                          SoundSource.BLOCKS,
-                          1.0F,
-                          1.1F
-                      );
-
-                      server.sendParticles(
-                          ParticleTypes.CRIT,
-                          pos.getX() + 0.5,
-                          pos.getY() + 0.9,
-                          pos.getZ() + 0.5,
-                          10,
-                          0.15, 0.15, 0.15,
-                          0.05
-                      );
-
-                      message(
-                          player,
-                          "§eЗаточка клинка: §a"
-                          + progress + "/5"
-                      );
-
-                      if (progress >= 5) {
-
-                          ItemStack katana =
-                              ForgedTools.createWeapon(
-                                  player,
-                                  "katana"
-                              );
-
-                          main.shrink(1);
-
-                          give(player, katana);
-
-                          SmithingSkill.addXP(player, 75);
-
-                          server.playSound(
-                              null,
-                              pos,
-                              SoundEvents.PLAYER_LEVELUP,
-                              SoundSource.PLAYERS,
-                              0.8F,
-                              1.3F
-                          );
-
-                          server.sendParticles(
-                              ParticleTypes.CHERRY_LEAVES,
-                              pos.getX() + 0.5,
-                              pos.getY() + 1.5,
-                              pos.getZ() + 0.5,
-                              30,
-                              0.4, 0.4, 0.4,
-                              0.05
-                          );
-
-                          player.displayClientMessage(
-                              Component.literal(
-                                  "§dКатана Сакуры создана!"
-                                  + " §a+75 опыта кузнеца"
-                              ),
-                              false
-                          );
-
-                          message(
-                              player,
-                              "§6Уровень кузнеца: "
-                              + SmithingSkill.getLevel(player)
-                          );
-                      }
-
-                      return;
-                  }
-
-                  """
-              + source[index:]
-          )
-
-          write(path, source)
-
-          # ===========================================
-          # СОЗДАНИЕ ТЕКСТУР
-          # ===========================================
-
-          palette = {
-              ".": (0, 0, 0, 0),
-              "#": (24, 22, 37, 255),
-              "W": (245, 251, 255, 255),
-              "L": (181, 204, 231, 255),
-              "S": (115, 134, 161, 255),
-              "D": (59, 68, 89, 255),
-              "P": (255, 160, 205, 255),
-              "p": (180, 65, 119, 255),
-              "G": (226, 155, 39, 255),
-              "Y": (255, 225, 117, 255),
-              "B": (74, 36, 52, 255)
-          }
-
-          def chunk(kind, data):
-              return (
-                  struct.pack(">I", len(data))
-                  + kind
-                  + data
-                  + struct.pack(
-                      ">I",
-                      zlib.crc32(kind + data) & 0xffffffff
-                  )
-              )
-
-          def save_texture(name, grid, colors):
-
-              assert len(grid) == 16, name
-
-              raw = bytearray()
-
-              for row in grid:
-
-                  assert len(row) == 16, (name, row)
-
-                  raw.append(0)
-
-                  for pixel in row:
-                      raw.extend(colors[pixel])
-
-              png = b"\x89PNG\r\n\x1a\n"
-
-              png += chunk(
-                  b"IHDR",
-                  struct.pack(
-                      ">IIBBBBB",
-                      16, 16, 8, 6, 0, 0, 0
-                  )
-              )
-
-              png += chunk(
-                  b"IDAT",
-                  zlib.compress(bytes(raw), 9)
-              )
-
-              png += chunk(b"IEND", b"")
-
-              path = assets / "textures/item" / (name + ".png")
-              path.write_bytes(png)
-
-          def save_model(name, handheld=True):
-
-              model = {
-                  "parent": (
-                      "minecraft:item/handheld"
-                      if handheld
-                      else "minecraft:item/generated"
-                  ),
-                  "textures": {
-                      "layer0": "legendforge:item/" + name
-                  }
-              }
-
-              write(
-                  assets / "models/item" / (name + ".json"),
-                  json.dumps(model, indent=2)
-              )
-
-          # Катана Сакуры
-
-          save_texture("sakura_katana", [
-              "..............##",
-              ".............#W#",
-              "............#WL#",
-              "...........#WL#.",
-              "..........#WL#..",
-              ".........#WL#...",
-              "........#WL#....",
-              ".......#WL#.....",
-              "......#WL#......",
-              "....#GWL#.......",
-              "....#YG#........",
-              "...#Pp#G#.......",
-              "..#pP#..........",
-              ".#Pp#...........",
-              "#GY#............",
-              ".##............."
-          ], palette)
-
-          save_model("sakura_katana")
-
-          # Незаточенный клинок
-
-          save_texture("katana_blade", [
-              "..............##",
-              ".............#S#",
-              "............#LS#",
-              "...........#LS#.",
-              "..........#LS#..",
-              ".........#LS#...",
-              "........#LS#....",
-              ".......#LS#.....",
-              "......#LS#......",
-              ".....#LS#.......",
-              "....#SD#........",
-              "...#SD#.........",
-              "..#DD#..........",
-              ".#DD#...........",
-              ".###............",
-              "................"
-          ], palette)
-
-          save_model("katana_blade")
-
-          # Форма металлической заготовки
-
-          blank_grid = [
-              "................",
-              "................",
-              "................",
-              ".......#####....",
-              ".....##LLLLS#...",
-              "...##LWWWLLDS#..",
-              "..#LWWLLLDSD#...",
-              ".#LLLLLDSDSD#...",
-              ".#SLLLDSDDD#....",
-              ".#DSSSDDD##.....",
-              "..#DDDD##.......",
-              "...####.........",
-              "................",
-              "................",
-              "................",
-              "................"
-          ]
-
-          # Холодный металл
-
-          save_texture(
-              "blank_cold",
-              blank_grid,
-              palette
-          )
-
-          save_model("blank_cold", False)
-
-          # Красный металл
-
-          red = dict(palette)
-
-          red.update({
-              "W": (255, 127, 68, 255),
-              "L": (222, 64, 30, 255),
-              "S": (170, 39, 22, 255),
-              "D": (99, 24, 24, 255)
-          })
-
-          save_texture(
-              "blank_red",
-              blank_grid,
-              red
-          )
-
-          save_model("blank_red", False)
-
-          # Оранжевый металл
-
-          orange = dict(palette)
-
-          orange.update({
-              "W": (255, 218, 102, 255),
-              "L": (255, 151, 32, 255),
-              "S": (232, 81, 23, 255),
-              "D": (150, 37, 15, 255)
-          })
-
-          save_texture(
-              "blank_orange",
-              blank_grid,
-              orange
-          )
-
-          save_model("blank_orange", False)
-
-          # Раскалённый металл
-
-          hot = dict(palette)
-
-          hot.update({
-              "W": (255, 255, 205, 255),
-              "L": (255, 216, 68, 255),
-              "S": (255, 143, 27, 255),
-              "D": (228, 66, 20, 255)
-          })
-
-          save_texture(
-              "blank_hot",
-              blank_grid,
-              hot
-          )
-
-          save_model("blank_hot", False)
-
-          # Динамическая модель заготовки
-
-          blank_model = {
-              "parent": "minecraft:item/generated",
-              "textures": {
-                  "layer0": "legendforge:item/blank_cold"
-              },
-              "overrides": [
-                  {
-                      "predicate": {
-                          "legendforge:temperature": 0.4
-                      },
-                      "model": "legendforge:item/blank_red"
-                  },
-                  {
-                      "predicate": {
-                          "legendforge:temperature": 0.7
-                      },
-                      "model": "legendforge:item/blank_orange"
-                  },
-                  {
-                      "predicate": {
-                          "legendforge:temperature": 1.0
-                      },
-                      "model": "legendforge:item/blank_hot"
-                  }
-              ]
-          }
-
-          write(
-              assets / "models/item/metal_blank.json",
-              json.dumps(blank_model, indent=2)
-          )
-
-          # ===========================================
-          # РУССКИЙ И АНГЛИЙСКИЙ ПЕРЕВОД
-          # ===========================================
-
-          translations = {
-              "ru_ru": {
-                  "item.legendforge.sakura_katana":
-                      "Катана Сакуры",
-                  "item.legendforge.katana_blade":
-                      "Незаточенный клинок катаны"
-              },
-              "en_us": {
-                  "item.legendforge.sakura_katana":
-                      "Sakura Katana",
-                  "item.legendforge.katana_blade":
-                      "Unsharpened Katana Blade"
-              }
-          }
-
-          for language, new_lines in translations.items():
-
-              path = assets / "lang" / (language + ".json")
-
-              content = json.loads(read(path))
-
-              content.update(new_lines)
-
-              write(
-                  path,
-                  json.dumps(
-                      content,
-                      indent=2,
-                      ensure_ascii=False
-                  )
-              )
-
-          print("Legend Forge 0.3.0 sources generated!")
-          PY
-      - name: Validate resource files
+      - name: Validate all resources
         shell: bash
         run: |
           cd project/src/main/resources
@@ -2312,89 +2442,87 @@ jobs:
 
           from pathlib import Path
 
+          root = Path("assets/legendforge")
+
           for path in Path(".").rglob("*.json"):
-              json.loads(path.read_text(encoding="utf-8"))
+
+              json.loads(
+                  path.read_text(encoding="utf-8")
+              )
+
               print("Valid JSON:", path)
 
           json.loads(
-              Path("pack.mcmeta").read_text(encoding="utf-8")
+              Path("pack.mcmeta").read_text(
+                  encoding="utf-8"
+              )
           )
 
-          for path in Path(".").rglob("*.png"):
+          for path in root.rglob("*.png"):
+
               data = path.read_bytes()
 
-              assert data.startswith(b"\x89PNG\r\n\x1a\n")
+              assert data.startswith(
+                  b"\x89PNG\r\n\x1a\n"
+              ), path
 
-              width, height = struct.unpack(">II", data[16:24])
+              width, height = struct.unpack(
+                  ">II",
+                  data[16:24]
+              )
 
-              assert width == 16
-              assert height == 16
+              assert width == 16, path
+              assert height == 16, path
 
               print("Valid PNG:", path)
-          PY
 
-      - name: Build Minecraft Forge mod
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd project
-
-          ./gradlew clean build \
-            --no-daemon \
-            --stacktrace
-
-      - name: Verify compiled JAR
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd project
-
-          python3 <<'PY'
-          from pathlib import Path
-          from zipfile import ZipFile
-
-          jar = Path("build/libs/legendforge-0.2.0.jar")
-
-          assert jar.is_file(), "JAR file not found"
-
-          required = [
-              "META-INF/mods.toml",
-              "com/legendforge/LegendForge.class",
-              "com/legendforge/ModItems.class",
-              "com/legendforge/ForgingEvents.class",
-              "com/legendforge/MetalBlankItem.class",
-              "com/legendforge/SmithingSkill.class",
-              "com/legendforge/ForgedTools.class",
-              "assets/legendforge/textures/item/smithing_hammer.png",
-              "assets/legendforge/textures/item/metal_blank.png",
-              "assets/legendforge/textures/item/forged_pickaxe.png",
-              "assets/legendforge/textures/item/forged_axe.png",
-              "assets/legendforge/lang/ru_ru.json",
-              "data/legendforge/recipes/smithing_hammer.json"
+          required_models = [
+              "smithing_hammer",
+              "metal_blank",
+              "forged_pickaxe",
+              "forged_axe",
+              "sakura_katana",
+              "katana_blade",
+              "blank_cold",
+              "blank_red",
+              "blank_orange",
+              "blank_hot"
           ]
 
-          with ZipFile(jar) as archive:
-              names = set(archive.namelist())
+          for name in required_models:
 
-              for name in required:
-                  assert name in names, "Missing: " + name
+              path = (
+                  root / "models/item"
+                  / (name + ".json")
+              )
 
-              assert archive.testzip() is None
+              assert path.is_file(), path
 
-          print("JAR structure verified successfully.")
+              model = json.loads(
+                  path.read_text(encoding="utf-8")
+              )
+
+              texture = model["textures"]["layer0"]
+
+              namespace, location = texture.split(":", 1)
+
+              texture_path = (
+                  Path("assets")
+                  / namespace
+                  / "textures"
+                  / (location + ".png")
+              )
+
+              assert texture_path.is_file(), texture_path
+
+          print("Resource verification passed!")
           PY
 
-                   - name: Downloadable Minecraft mod
-        uses: actions/upload-artifact@v4
-        with:
-          name: LegendForge-0.3.0-Minecraft-1.20.1
-          path: project/build/libs/legendforge-0.3.0.jar
-          if-no-files-found: error
-          retention-days: 30
+      # ============================================
+      # СОХРАНЕНИЕ ИСХОДНОГО КОДА
+      # ============================================
 
-      - name: Downloadable source code
+      - name: Upload source code
         uses: actions/upload-artifact@v4
         with:
           name: LegendForge-0.3.0-Sources
@@ -2409,10 +2537,104 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Downloadable textures
+      # ============================================
+      # СОХРАНЕНИЕ ТЕКСТУР
+      # ============================================
+
+      - name: Upload original textures
         uses: actions/upload-artifact@v4
         with:
           name: LegendForge-0.3.0-Textures
           path: project/src/main/resources/assets/legendforge/textures/item/
+          if-no-files-found: error
+          retention-days: 30
+
+      # ============================================
+      # КОМПИЛЯЦИЯ МОДА
+      # ============================================
+
+      - name: Build Legend Forge 0.3.0
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd project
+
+          ./gradlew clean build \
+            --no-daemon \
+            --stacktrace
+
+      # ============================================
+      # ПРОВЕРКА ГОТОВОГО JAR
+      # ============================================
+
+      - name: Verify compiled mod
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd project
+
+          python3 <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          jar = Path(
+              "build/libs/legendforge-0.3.0.jar"
+          )
+
+          assert jar.is_file(), "JAR file not found"
+
+          required = [
+              "META-INF/mods.toml",
+              "com/legendforge/LegendForge.class",
+              "com/legendforge/ModItems.class",
+              "com/legendforge/ForgingEvents.class",
+              "com/legendforge/MetalBlankItem.class",
+              "com/legendforge/SmithingSkill.class",
+              "com/legendforge/ForgedTools.class",
+              "com/legendforge/SmithingHammerItem.class",
+              "com/legendforge/SakuraKatanaItem.class",
+              "com/legendforge/KatanaBladeItem.class",
+              "com/legendforge/ClientSetup.class",
+              "assets/legendforge/textures/item/smithing_hammer.png",
+              "assets/legendforge/textures/item/forged_pickaxe.png",
+              "assets/legendforge/textures/item/forged_axe.png",
+              "assets/legendforge/textures/item/sakura_katana.png",
+              "assets/legendforge/textures/item/katana_blade.png",
+              "assets/legendforge/textures/item/blank_cold.png",
+              "assets/legendforge/textures/item/blank_red.png",
+              "assets/legendforge/textures/item/blank_orange.png",
+              "assets/legendforge/textures/item/blank_hot.png",
+              "assets/legendforge/models/item/metal_blank.json",
+              "assets/legendforge/lang/ru_ru.json",
+              "data/legendforge/recipes/smithing_hammer.json"
+          ]
+
+          with ZipFile(jar) as archive:
+
+              names = set(archive.namelist())
+
+              for name in required:
+
+                  assert name in names, (
+                      "Missing file: " + name
+                  )
+
+              assert archive.testzip() is None
+
+          print("Legend Forge 0.3.0 JAR verified!")
+          print("File size:", jar.stat().st_size, "bytes")
+          PY
+
+      # ============================================
+      # ЗАГРУЗКА ГОТОВОГО МОДА
+      # ============================================
+
+      - name: Upload Minecraft mod
+        uses: actions/upload-artifact@v4
+        with:
+          name: LegendForge-0.3.0-Minecraft-1.20.1
+          path: project/build/libs/legendforge-0.3.0.jar
           if-no-files-found: error
           retention-days: 30
