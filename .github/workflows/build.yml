@@ -1,508 +1,490 @@
-name: Legend of the Forge 0.6.0 Alpha
+name: Build Legend of the Forge 0.9.0
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-
-permissions:
-  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
 
     steps:
-      - name: Download repository history
+      - name: Получить репозиторий
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
 
-      - name: Install Java 17
+      - name: Установить Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      - name: Install Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install resource generator
+      - name: Скачать Forge MDK 1.20.1
+        shell: bash
         run: |
-          python -m pip install Pillow PyYAML
-
-      - name: Download Forge 1.20.1
-        run: |
-          curl -fL --retry 4 \
+          set -euo pipefail
+          curl -fsSL \
             https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-mdk.zip \
-            -o forge.zip
-
-          unzip -q forge.zip -d project
-
-          cd project
-
+            -o /tmp/forge-mdk.zip
+          mkdir -p /tmp/forge-mdk
+          unzip -q /tmp/forge-mdk.zip -d /tmp/forge-mdk
+          cp /tmp/forge-mdk/gradlew .
+          cp -a /tmp/forge-mdk/gradle .
           chmod +x gradlew
 
-          rm -rf src/main src/generated
-
-          mkdir -p src/main/java/com/legendforge
-          mkdir -p src/main/resources/META-INF
-
-      - name: Restore confirmed 0.5.1 source baseline
+      - name: Создать исходный код мода
+        shell: bash
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          import subprocess
-          import re
-          import yaml
+          set -euo pipefail
 
-          workflow=".github/workflows/build.yml"
+          mkdir -p \
+            .github/workflows \
+            src/main/java/com/legendforge/block \
+            src/main/java/com/legendforge/block/entity \
+            src/main/java/com/legendforge/client \
+            src/main/java/com/legendforge/menu \
+            src/main/java/com/legendforge/registry \
+            src/main/java/com/legendforge/worldgen \
+            src/main/resources/META-INF \
+            src/main/resources/assets/legendforge/blockstates \
+            src/main/resources/assets/legendforge/lang \
+            src/main/resources/assets/legendforge/models/block \
+            src/main/resources/assets/legendforge/models/item \
+            src/main/resources/data/legendforge/forge/biome_modifier \
+            src/main/resources/data/legendforge/loot_tables/blocks \
+            src/main/resources/data/legendforge/recipes \
+            src/main/resources/data/legendforge/tags/worldgen/biome \
+            src/main/resources/data/legendforge/worldgen/configured_feature \
+            src/main/resources/data/legendforge/worldgen/placed_feature
 
-          commits=subprocess.check_output(
-              [
-                  "git","log","--first-parent",
-                  "--format=%H","--",workflow
-              ],
-              text=True
-          ).splitlines()
-
-          source=None
-          revision=None
-
-          for commit in commits:
-
-              result=subprocess.run(
-                  ["git","show",commit+":"+workflow],
-                  capture_output=True,
-                  text=True
-              )
-
-              if result.returncode:
-                  continue
-
-              text=result.stdout
-
-              if not re.search(
-                  r"(?m)^name:\s*Legend of the Forge 0\.5\.1 Alpha\s*$",
-                  text
-              ):
-                  continue
-
-              if (
-                  "cat > BagMenu.java" not in text or
-                  "cat > OreBagItem.java" not in text or
-                  "cat > generate.py" not in text
-              ):
-                  continue
-
-              source=yaml.safe_load(text)
-              revision=commit
-              break
-
-          if source is None:
-              raise RuntimeError(
-                  "BASE_051_NOT_FOUND: "
-                  "The original working 0.5.1 workflow "
-                  "was not found in main branch history."
-              )
-
-          print("Found working source baseline:",revision)
-
-          project=Path("project")
-          java=project/"src/main/java/com/legendforge"
-
-          allowed_java={
-              "LegendForge.java",
-              "Content.java",
-              "MetalArmor.java",
-              "MetalWeapon.java",
-              "Skills.java",
-              "Quality.java",
-              "OreBagItem.java",
-              "BagMenu.java",
-              "BagEvents.java",
-              "ForgeEvents.java",
-              "ProfessionEvents.java",
-              "ModCommands.java",
-              "ClientSetup.java",
-              "WorkshopFeature.java"
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  gradlePluginPortal()
+                  maven {
+                      url = 'https://maven.minecraftforge.net/'
+                  }
+              }
           }
 
-          extracted=set()
+          rootProject.name = 'legendforge'
+          EOF
 
-          for step in source["jobs"]["build"]["steps"]:
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3G
+          org.gradle.daemon=false
+          EOF
 
-              code=step.get("run","")
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'eclipse'
+              id 'idea'
+              id 'maven-publish'
+              id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+          }
 
-              pattern=(
-                  r"(?ms)^cat > ([A-Za-z0-9_./-]+) "
-                  r"<<'([A-Z]+)'\n(.*?)^\2[ \t]*$"
-              )
+          version = '0.9.0'
+          group = 'com.legendforge'
 
-              for match in re.finditer(pattern,code):
+          base {
+              archivesName = 'LegendForge'
+          }
 
-                  name,delimiter,body=match.groups()
+          java {
+              toolchain {
+                  languageVersion = JavaLanguageVersion.of(17)
+              }
+          }
 
-                  if name in allowed_java:
-                      path=java/name
+          minecraft {
+              mappings channel: 'official', version: '1.20.1'
+              copyIdeResources = true
 
-                  elif name=="generate.py":
-                      path=project/name
+              runs {
+                  configureEach {
+                      workingDirectory project.file('run')
+                      property 'forge.logging.markers', 'REGISTRIES'
+                      property 'forge.logging.console.level', 'info'
 
-                  elif name in {
-                      "gradle.properties",
-                      "src/main/resources/META-INF/mods.toml",
-                      "src/main/resources/pack.mcmeta"
-                  }:
-                      path=project/name
-
-                  else:
-                      continue
-
-                  if name not in allowed_java and name!="generate.py":
-                      body=body.replace("0.5.1","0.6.0")
-
-                  path.parent.mkdir(
-                      parents=True,exist_ok=True
-                  )
-
-                  path.write_text(body,encoding="utf-8")
-                  extracted.add(name)
-
-          for name in allowed_java | {
-              "generate.py",
-              "gradle.properties",
-              "src/main/resources/META-INF/mods.toml",
-              "src/main/resources/pack.mcmeta"
-          }:
-
-              if name not in extracted:
-                  raise RuntimeError(
-                      "Missing baseline source: "+name
-                  )
-
-          (project/"BASE_REVISION.txt").write_text(
-              revision+"\n",encoding="utf-8"
-          )
-
-          print("Restored files:",len(extracted))
-          PY
-
-      - name: Generate original content
-        run: |
-          cd project
-          python generate.py
-
-      - name: Upgrade item and block registration
-        run: |
-          cd project/src/main/java/com/legendforge
-
-          python - <<'PY'
-          from pathlib import Path
-
-          def replace(file,old,new):
-
-              path=Path(file)
-              source=path.read_text(encoding="utf-8")
-
-              if source.count(old)!=1:
-                  raise RuntimeError(
-                      f"Unexpected baseline in {file}: {old[:70]}"
-                  )
-
-              source=source.replace(old,new)
-
-              path.write_text(
-                  source,encoding="utf-8"
-              )
-
-          replace(
-              "LegendForge.java",
-              "Catalog.init();",
-              """Catalog.init();
-                  Expansion.init();"""
-          )
-
-          replace(
-              "LegendForge.java",
-              "Content.BLOCKS.register(bus);",
-              """Content.BLOCKS.register(bus);
-                  WorkEntities.REGISTER.register(bus);"""
-          )
-
-          replace(
-              "Content.java",
-              "return new Block(p);",
-              """if (kind.equals("station")) {
-                                      return new WorkBlock(
-                                          id,p.noOcclusion()
-                                              .lightLevel(state ->
-                                                  state.getValue(
-                                                      WorkBlock.LIT
-                                                  ) ? 13 : 0
-                                              )
-                                      );
-                                  }
-
-                                  return new Block(p);"""
-          )
-
-          replace(
-              "Content.java",
-              'if (kind.equals("hammer")) {',
-              """if (kind.equals("tongs")) {
-                      return new Item(
-                          new Item.Properties().durability(750)
-                      );
+                      mods {
+                          legendforge {
+                              source sourceSets.main
+                          }
+                      }
                   }
 
-                  if (kind.equals("hammer")) {"""
-          )
+                  client {}
 
-          replace(
-              "Content.java",
-              "new Item.Properties().durability(500)",
-              """new Item.Properties().durability(
-                              value > 0 ? value : 500
-                          )"""
-          )
-
-          path=Path("ForgeEvents.java")
-          source=path.read_text(encoding="utf-8")
-
-          start=source.index("boolean forge =")
-          end=source.index(
-              "if (block == Blocks.WATER_CAULDRON",
-              start
-          )
-
-          source=(
-              source[:start]+
-              """if (block instanceof WorkBlock) {
-                      return;
+                  server {
+                      args '--nogui'
                   }
+              }
+          }
 
-                  """+
-              source[end:]
-          )
+          dependencies {
+              minecraft 'net.minecraftforge:forge:1.20.1-47.2.0'
+          }
 
-          start=source.index(
-              'if (block == Content.block("alloy_crucible"))'
-          )
+          processResources {
+              inputs.property 'mod_version', project.version
+              filesMatching('META-INF/mods.toml') {
+                  expand mod_version: project.version
+              }
+          }
 
-          end=source.index(
-              "private static ItemStack finish(",
-              start
-          )
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+          }
 
-          source=(
-              source[:start]+
-              "}\n\n              "+
-              source[end:]
-          )
+          jar {
+              manifest {
+                  attributes([
+                      'Specification-Title'     : 'legendforge',
+                      'Specification-Vendor'    : 'LegendForge',
+                      'Specification-Version'   : '1',
+                      'Implementation-Title'    : project.name,
+                      'Implementation-Version'  : project.version,
+                      'Implementation-Vendor'   : 'LegendForge'
+                  ])
+              }
+              finalizedBy 'reobfJar'
+          }
+          EOF
 
-          source=source.replace(
-              "score += level / 10.0;",
-              """score += level / 10.0;
-                  score += tag.getInt("HammerBonus");
-                  score += tag.getInt("AnvilBonus");
-                  score -= tag.getInt("OverheatPenalty");"""
-          )
+          cat > src/main/resources/META-INF/mods.toml <<'EOF'
+          modLoader="javafml"
+          loaderVersion="[47,)"
+          license="MIT"
 
-          source=source.replace(
-              'Skills.add(player,"smithing",25);',
-              'Skills.add(player,"smithing",30);'
-          )
+          [[mods]]
+          modId="legendforge"
+          version="${mod_version}"
+          displayName="Legend of the Forge"
+          authors="LegendForge"
+          description='''
+          Фэнтезийный мод о кузнеце, ручной ковке и городах Акира и Альтерия.
+          '''
 
-          source=source.replace(
-              "+25 опыта","+30 опыта"
-          )
+          [[dependencies.legendforge]]
+          modId="forge"
+          mandatory=true
+          versionRange="[47.2.0,)"
+          ordering="NONE"
+          side="BOTH"
 
-          path.write_text(source,encoding="utf-8")
+          [[dependencies.legendforge]]
+          modId="minecraft"
+          mandatory=true
+          versionRange="[1.20.1,1.21)"
+          ordering="NONE"
+          side="BOTH"
+          EOF
 
-          path=Path("WorkshopFeature.java")
-          source=path.read_text(encoding="utf-8")
+          cat > src/main/resources/pack.mcmeta <<'EOF'
+          {
+            "pack": {
+              "description": "Legend of the Forge",
+              "pack_format": 15
+            }
+          }
+          EOF
 
-          marker="public WorkshopFeature() {"
-
-          source=source.replace(
-              marker,
-              """public static final RegistryObject<AkiraFeature> AKIRA =
-                  FEATURES.register(
-                      "akira",
-                      AkiraFeature::new
-                  );
-
-              public WorkshopFeature() {"""
-          )
-
-          path.write_text(source,encoding="utf-8")
-
-          print("0.6.0 registry upgrade completed.")
-          PY
-
-          cat > Expansion.java <<'EOF'
+          cat > src/main/java/com/legendforge/LegendForge.java <<'EOF'
           package com.legendforge;
 
-          public final class Expansion {
+          import com.legendforge.registry.ModBlockEntities;
+          import com.legendforge.registry.ModBlocks;
+          import com.legendforge.registry.ModFeatures;
+          import com.legendforge.registry.ModItems;
+          import com.legendforge.registry.ModMenus;
+          import net.minecraftforge.eventbus.api.IEventBus;
+          import net.minecraftforge.fml.common.Mod;
+          import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 
-              public static void init() {
+          @Mod(LegendForge.MODID)
+          public class LegendForge {
+              public static final String MODID = "legendforge";
 
-                  Content.add(
-                      "smithing_tongs",
-                      "tongs",
-                      "smithing",
-                      "iron",
-                      750
-                  );
+              public LegendForge() {
+                  IEventBus modBus = FMLJavaModLoadingContext.get().getModEventBus();
 
-                  hammer("bronze",650);
-                  hammer("steel",1000);
-                  hammer("cobalt",1500);
-                  hammer("titanium",2000);
-                  hammer("mithril",3000);
-                  hammer("adamantite",4500);
-                  hammer("dragon_metal",6000);
-                  hammer("star_metal",10000);
-
-                  Content.add(
-                      "workshop_deed",
-                      "station",
-                      "misc",
-                      "",
-                      0
-                  );
-              }
-
-              private static void hammer(
-                  String material,
-                  int durability
-              ) {
-                  Content.add(
-                      material + "_smithing_hammer",
-                      "hammer",
-                      "smithing",
-                      material,
-                      durability
-                  );
-              }
-
-              public static int hammerBonus(String material) {
-
-                  return switch (material) {
-                      case "bronze" -> 1;
-                      case "steel" -> 2;
-                      case "cobalt" -> 3;
-                      case "titanium" -> 4;
-                      case "mithril" -> 5;
-                      case "adamantite" -> 6;
-                      case "dragon_metal" -> 7;
-                      case "star_metal" -> 8;
-                      default -> 0;
-                  };
+                  ModBlocks.BLOCKS.register(modBus);
+                  ModBlockEntities.TYPES.register(modBus);
+                  ModItems.ITEMS.register(modBus);
+                  ModMenus.MENUS.register(modBus);
+                  ModFeatures.FEATURES.register(modBus);
               }
           }
           EOF
 
-      - name: Create workstation block entity registry
-        run: |
-          cd project/src/main/java/com/legendforge
+          cat > src/main/java/com/legendforge/registry/ModBlocks.java <<'EOF'
+          package com.legendforge.registry;
 
-          cat > WorkEntities.java <<'EOF'
-          package com.legendforge;
+          import com.legendforge.LegendForge;
+          import com.legendforge.block.StorageMachineBlock;
+          import net.minecraft.world.level.block.Block;
+          import net.minecraft.world.level.block.Blocks;
+          import net.minecraft.world.level.block.state.BlockBehaviour;
+          import net.minecraftforge.registries.DeferredRegister;
+          import net.minecraftforge.registries.ForgeRegistries;
+          import net.minecraftforge.registries.RegistryObject;
 
+          public final class ModBlocks {
+              public static final DeferredRegister<Block> BLOCKS =
+                      DeferredRegister.create(ForgeRegistries.BLOCKS, LegendForge.MODID);
+
+              public static final RegistryObject<Block> FORGE_STATION =
+                      BLOCKS.register("forge_station",
+                              () -> new StorageMachineBlock(
+                                      false,
+                                      BlockBehaviour.Properties.copy(Blocks.BLAST_FURNACE).strength(3.5F)));
+
+              public static final RegistryObject<Block> ANVIL_STATION =
+                      BLOCKS.register("anvil_station",
+                              () -> new StorageMachineBlock(
+                                      true,
+                                      BlockBehaviour.Properties.copy(Blocks.IRON_BLOCK).strength(4.0F)));
+
+              private ModBlocks() {}
+          }
+          EOF
+
+          cat > src/main/java/com/legendforge/registry/ModBlockEntities.java <<'EOF'
+          package com.legendforge.registry;
+
+          import com.legendforge.LegendForge;
+          import com.legendforge.block.entity.StorageBlockEntity;
           import net.minecraft.world.level.block.entity.BlockEntityType;
-          import net.minecraftforge.registries.*;
+          import net.minecraftforge.registries.DeferredRegister;
+          import net.minecraftforge.registries.ForgeRegistries;
+          import net.minecraftforge.registries.RegistryObject;
 
-          public final class WorkEntities {
+          public final class ModBlockEntities {
+              public static final DeferredRegister<BlockEntityType<?>> TYPES =
+                      DeferredRegister.create(ForgeRegistries.BLOCK_ENTITY_TYPES, LegendForge.MODID);
 
-              public static final DeferredRegister<BlockEntityType<?>>
-                  REGISTER = DeferredRegister.create(
-                      ForgeRegistries.BLOCK_ENTITY_TYPES,
-                      LegendForge.MODID
-                  );
+              public static final RegistryObject<BlockEntityType<StorageBlockEntity>> STORAGE =
+                      TYPES.register("storage",
+                              () -> BlockEntityType.Builder.of(
+                                      StorageBlockEntity::new,
+                                      ModBlocks.FORGE_STATION.get(),
+                                      ModBlocks.ANVIL_STATION.get()
+                              ).build(null));
 
-              public static final RegistryObject<BlockEntityType<WorkEntity>>
-                  WORK = REGISTER.register(
-                      "workstation",
-                      () -> BlockEntityType.Builder.of(
-                          WorkEntity::new,
-                          Content.block("smithing_forge"),
-                          Content.block("master_anvil"),
-                          Content.block("alloy_crucible"),
-                          Content.block("workshop_deed")
-                      ).build(null)
-                  );
+              private ModBlockEntities() {}
           }
           EOF
 
-      - name: Create three dimensional workstation blocks
-        run: |
-          cd project/src/main/java/com/legendforge
+          cat > src/main/java/com/legendforge/registry/ModItems.java <<'EOF'
+          package com.legendforge.registry;
 
-          cat > WorkBlock.java <<'EOF'
-          package com.legendforge;
+          import com.legendforge.LegendForge;
+          import net.minecraft.world.item.BlockItem;
+          import net.minecraft.world.item.BundleItem;
+          import net.minecraft.world.item.Item;
+          import net.minecraft.world.item.SwordItem;
+          import net.minecraft.world.item.Tiers;
+          import net.minecraftforge.registries.DeferredRegister;
+          import net.minecraftforge.registries.ForgeRegistries;
+          import net.minecraftforge.registries.RegistryObject;
 
-          import net.minecraft.core.*;
-          import net.minecraft.core.particles.ParticleTypes;
-          import net.minecraft.sounds.*;
-          import net.minecraft.util.RandomSource;
-          import net.minecraft.world.*;
+          public final class ModItems {
+              public static final DeferredRegister<Item> ITEMS =
+                      DeferredRegister.create(ForgeRegistries.ITEMS, LegendForge.MODID);
+
+              public static final RegistryObject<Item> FORGE_STATION =
+                      ITEMS.register("forge_station",
+                              () -> new BlockItem(ModBlocks.FORGE_STATION.get(), new Item.Properties()));
+
+              public static final RegistryObject<Item> ANVIL_STATION =
+                      ITEMS.register("anvil_station",
+                              () -> new BlockItem(ModBlocks.ANVIL_STATION.get(), new Item.Properties()));
+
+              // Используется стандартная логика мешка Minecraft BundleItem.
+              public static final RegistryObject<Item> ADVENTURER_BAG =
+                      ITEMS.register("adventurer_bag",
+                              () -> new BundleItem(new Item.Properties().stacksTo(1)));
+
+              public static final RegistryObject<Item> FORGING_HAMMER =
+                      ITEMS.register("forging_hammer",
+                              () -> new Item(new Item.Properties().stacksTo(1).durability(256)));
+
+              public static final RegistryObject<Item> HOT_IRON_INGOT =
+                      ITEMS.register("hot_iron_ingot",
+                              () -> new Item(new Item.Properties()));
+
+              public static final RegistryObject<Item> KATANA_BLADE =
+                      ITEMS.register("katana_blade",
+                              () -> new Item(new Item.Properties()));
+
+              public static final RegistryObject<Item> KATANA =
+                      ITEMS.register("katana",
+                              () -> new SwordItem(Tiers.IRON, 4, -2.4F,
+                                      new Item.Properties().durability(700)));
+
+              private ModItems() {}
+          }
+          EOF
+
+          cat > src/main/java/com/legendforge/registry/ModMenus.java <<'EOF'
+          package com.legendforge.registry;
+
+          import com.legendforge.LegendForge;
+          import com.legendforge.menu.StorageMenu;
+          import net.minecraft.world.inventory.MenuType;
+          import net.minecraftforge.common.extensions.IForgeMenuType;
+          import net.minecraftforge.registries.DeferredRegister;
+          import net.minecraftforge.registries.ForgeRegistries;
+          import net.minecraftforge.registries.RegistryObject;
+
+          public final class ModMenus {
+              public static final DeferredRegister<MenuType<?>> MENUS =
+                      DeferredRegister.create(ForgeRegistries.MENU_TYPES, LegendForge.MODID);
+
+              public static final RegistryObject<MenuType<StorageMenu>> STORAGE =
+                      MENUS.register("storage", () -> IForgeMenuType.create(StorageMenu::new));
+
+              private ModMenus() {}
+          }
+          EOF
+
+          cat > src/main/java/com/legendforge/registry/ModFeatures.java <<'EOF'
+          package com.legendforge.registry;
+
+          import com.legendforge.LegendForge;
+          import com.legendforge.worldgen.SettlementFeature;
+          import net.minecraft.world.level.levelgen.feature.Feature;
+          import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
+          import net.minecraftforge.registries.DeferredRegister;
+          import net.minecraftforge.registries.ForgeRegistries;
+          import net.minecraftforge.registries.RegistryObject;
+
+          public final class ModFeatures {
+              public static final DeferredRegister<Feature<?>> FEATURES =
+                      DeferredRegister.create(ForgeRegistries.FEATURES, LegendForge.MODID);
+
+              public static final RegistryObject<Feature<NoneFeatureConfiguration>> AKIRA =
+                      FEATURES.register("akira_feature", () -> new SettlementFeature(0));
+
+              public static final RegistryObject<Feature<NoneFeatureConfiguration>> ALTERIA =
+                      FEATURES.register("alteria_feature", () -> new SettlementFeature(1));
+
+              public static final RegistryObject<Feature<NoneFeatureConfiguration>> WORKSHOP =
+                      FEATURES.register("workshop_feature", () -> new SettlementFeature(2));
+
+              private ModFeatures() {}
+          }
+          EOF
+
+          cat > src/main/java/com/legendforge/block/entity/StorageBlockEntity.java <<'EOF'
+          package com.legendforge.block.entity;
+
+          import com.legendforge.menu.StorageMenu;
+          import com.legendforge.registry.ModBlockEntities;
+          import com.legendforge.registry.ModBlocks;
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.nbt.CompoundTag;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.world.MenuProvider;
+          import net.minecraft.world.entity.player.Inventory;
           import net.minecraft.world.entity.player.Player;
-          import net.minecraft.world.item.context.BlockPlaceContext;
-          import net.minecraft.world.level.*;
-          import net.minecraft.world.level.block.*;
-          import net.minecraft.world.level.block.entity.*;
-          import net.minecraft.world.level.block.state.*;
-          import net.minecraft.world.level.block.state.properties.*;
-          import net.minecraft.world.phys.*;
-          import net.minecraft.world.phys.shapes.*;
+          import net.minecraft.world.inventory.AbstractContainerMenu;
+          import net.minecraft.world.level.block.entity.BlockEntity;
+          import net.minecraft.world.level.block.state.BlockState;
+          import net.minecraftforge.items.ItemStackHandler;
 
-          public class WorkBlock extends BaseEntityBlock {
+          public class StorageBlockEntity extends BlockEntity implements MenuProvider {
+              private final ItemStackHandler inventory = new ItemStackHandler(9) {
+                  @Override
+                  protected void onContentsChanged(int slot) {
+                      StorageBlockEntity.this.setChanged();
+                  }
+              };
 
-              public static final BooleanProperty LIT =
-                  BlockStateProperties.LIT;
+              private int forgeProgress = 0;
 
-              public static final DirectionProperty FACING =
-                  BlockStateProperties.HORIZONTAL_FACING;
+              public StorageBlockEntity(BlockPos pos, BlockState state) {
+                  super(ModBlockEntities.STORAGE.get(), pos, state);
+              }
 
-              public final String machine;
+              public ItemStackHandler getInventory() {
+                  return inventory;
+              }
 
-              public WorkBlock(
-                  String machine,
-                  BlockBehaviour.Properties properties
-              ) {
+              public int advanceForgeProgress() {
+                  forgeProgress++;
+                  setChanged();
+                  return forgeProgress;
+              }
+
+              public void resetForgeProgress() {
+                  forgeProgress = 0;
+                  setChanged();
+              }
+
+              @Override
+              protected void saveAdditional(CompoundTag tag) {
+                  super.saveAdditional(tag);
+                  tag.put("Inventory", inventory.serializeNBT());
+                  tag.putInt("ForgeProgress", forgeProgress);
+              }
+
+              @Override
+              public void load(CompoundTag tag) {
+                  super.load(tag);
+                  if (tag.contains("Inventory")) {
+                      inventory.deserializeNBT(tag.getCompound("Inventory"));
+                  }
+                  forgeProgress = tag.getInt("ForgeProgress");
+              }
+
+              @Override
+              public Component getDisplayName() {
+                  if (getBlockState().is(ModBlocks.ANVIL_STATION.get())) {
+                      return Component.literal("Кузнечная наковальня");
+                  }
+                  return Component.literal("Кузница");
+              }
+
+              @Override
+              public AbstractContainerMenu createMenu(int containerId, Inventory inventory, Player player) {
+                  return new StorageMenu(containerId, inventory, this);
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/legendforge/block/StorageMachineBlock.java <<'EOF'
+          package com.legendforge.block;
+
+          import com.legendforge.block.entity.StorageBlockEntity;
+          import com.legendforge.registry.ModItems;
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.sounds.SoundEvents;
+          import net.minecraft.sounds.SoundSource;
+          import net.minecraft.world.InteractionResult;
+          import net.minecraft.world.entity.player.Player;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.Items;
+          import net.minecraft.world.level.Level;
+          import net.minecraft.world.level.block.BaseEntityBlock;
+          import net.minecraft.world.level.block.RenderShape;
+          import net.minecraft.world.level.block.entity.BlockEntity;
+          import net.minecraft.world.level.block.state.BlockState;
+          import net.minecraft.world.phys.BlockHitResult;
+          import net.minecraft.server.level.ServerPlayer;
+          import net.minecraftforge.network.NetworkHooks;
+
+          public class StorageMachineBlock extends BaseEntityBlock {
+              private final boolean anvil;
+
+              public StorageMachineBlock(boolean anvil, Properties properties) {
                   super(properties);
-
-                  this.machine=machine;
-
-                  registerDefaultState(
-                      stateDefinition.any()
-                          .setValue(LIT,false)
-                          .setValue(FACING,Direction.NORTH)
-                  );
+                  this.anvil = anvil;
               }
 
               @Override
-              protected void createBlockStateDefinition(
-                  StateDefinition.Builder<Block,BlockState> builder
-              ) {
-                  builder.add(LIT,FACING);
-              }
-
-              @Override
-              public BlockState getStateForPlacement(
-                  BlockPlaceContext context
-              ) {
-                  return defaultBlockState().setValue(
-                      FACING,
-                      context.getHorizontalDirection().getOpposite()
-                  );
+              public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+                  return new StorageBlockEntity(pos, state);
               }
 
               @Override
@@ -511,3634 +493,1090 @@ jobs:
               }
 
               @Override
-              public BlockEntity newBlockEntity(
-                  BlockPos pos,
-                  BlockState state
-              ) {
-                  return new WorkEntity(pos,state);
-              }
-
-              @Override
-              public <T extends BlockEntity> BlockEntityTicker<T>
-                  getTicker(
-                      Level level,
-                      BlockState state,
-                      BlockEntityType<T> type
-                  ) {
-
-                  if (level.isClientSide) return null;
-
-                  return createTickerHelper(
-                      type,
-                      WorkEntities.WORK.get(),
-                      WorkEntity::tick
-                  );
-              }
-
-              @Override
-              public InteractionResult use(
-                  BlockState state,
-                  Level level,
-                  BlockPos pos,
-                  Player player,
-                  InteractionHand hand,
-                  BlockHitResult hit
-              ) {
-                  if (hand != InteractionHand.MAIN_HAND) {
-                      return InteractionResult.PASS;
-                  }
-
-                  if (level.isClientSide) {
-                      return InteractionResult.SUCCESS;
-                  }
-
-                  if (level.getBlockEntity(pos)
-                      instanceof WorkEntity work) {
-
-                      work.interact(player);
-
+              public InteractionResult use(BlockState state, Level level, BlockPos pos,
+                                           Player player, net.minecraft.world.InteractionHand hand,
+                                           BlockHitResult hit) {
+                  if (!level.isClientSide
+                          && anvil
+                          && player instanceof ServerPlayer
+                          && level.getBlockEntity(pos) instanceof StorageBlockEntity storage
+                          && handleAnvil(level, pos, player, storage)) {
                       return InteractionResult.CONSUME;
                   }
 
-                  return InteractionResult.PASS;
+                  if (!level.isClientSide
+                          && player instanceof ServerPlayer serverPlayer
+                          && level.getBlockEntity(pos) instanceof StorageBlockEntity storage) {
+                      NetworkHooks.openScreen(serverPlayer, storage, buffer -> buffer.writeBlockPos(pos));
+                  }
+
+                  return InteractionResult.sidedSuccess(level.isClientSide);
               }
 
-              @Override
-              public VoxelShape getShape(
-                  BlockState state,
-                  BlockGetter level,
-                  BlockPos pos,
-                  CollisionContext context
-              ) {
-
-                  if (machine.equals("master_anvil")) {
-
-                      Direction direction=state.getValue(FACING);
-
-                      boolean eastWest=
-                          direction.getAxis()==Direction.Axis.X;
-
-                      return Shapes.or(
-                          box(2,0,2,14,7,14),
-                          box(4,7,4,12,10,12),
-                          box(5,10,5,11,13,11),
-                          eastWest
-                              ? box(4,13,0,12,16,16)
-                              : box(0,13,4,16,16,12)
-                      );
-                  }
-
-                  if (machine.equals("alloy_crucible")) {
-
-                      return Shapes.or(
-                          box(1,0,1,15,5,15),
-                          box(2,5,2,14,14,14),
-                          box(1,14,1,15,16,15)
-                      );
-                  }
-
-                  if (machine.equals("workshop_deed")) {
-
-                      return Shapes.or(
-                          box(6,0,6,10,9,10),
-                          box(1,8,5,15,16,11)
-                      );
-                  }
-
-                  return box(0,0,0,16,16,16);
-              }
-
-              @Override
-              public void animateTick(
-                  BlockState state,
-                  Level level,
-                  BlockPos pos,
-                  RandomSource random
-              ) {
-
-                  if (!state.getValue(LIT)) return;
-
-                  double x=pos.getX()+0.5;
-                  double y=pos.getY()+0.7;
-                  double z=pos.getZ()+0.5;
-
-                  Direction facing=state.getValue(FACING);
-
-                  if (machine.equals("smithing_forge")) {
-
-                      x+=facing.getStepX()*0.48;
-                      z+=facing.getStepZ()*0.48;
-
-                  } else {
-                      y=pos.getY()+1.02;
-                  }
-
-                  level.addParticle(
-                      ParticleTypes.SMOKE,
-                      x,y,z,
-                      0,0.03,0
-                  );
-
-                  if (random.nextInt(3)==0) {
-
-                      level.addParticle(
-                          ParticleTypes.FLAME,
-                          x,y,z,
-                          0,0.01,0
-                      );
-                  }
-
-                  if (random.nextInt(14)==0) {
-
-                      level.playLocalSound(
-                          x,y,z,
-                          SoundEvents.FIRE_AMBIENT,
-                          SoundSource.BLOCKS,
-                          0.4F,
-                          0.9F,
-                          false
-                      );
-                  }
-              }
-
-              @Override
-              public void onRemove(
-                  BlockState state,
-                  Level level,
-                  BlockPos pos,
-                  BlockState next,
-                  boolean moving
-              ) {
-
-                  if (state.getBlock()!=next.getBlock()) {
-
-                      if (!level.isClientSide &&
-                          level.getBlockEntity(pos)
-                              instanceof WorkEntity work) {
-
-                          work.dropContents();
-                      }
-                  }
-
-                  super.onRemove(
-                      state,level,pos,next,moving
-                  );
-              }
-          }
-          EOF
-
-      - name: Create persistent furnace anvil and crucible mechanics
-        run: |
-          cd project/src/main/java/com/legendforge
-
-          cat > WorkEntity.java <<'EOF'
-          package com.legendforge;
-
-          import java.util.UUID;
-
-          import net.minecraft.core.*;
-          import net.minecraft.core.particles.ParticleTypes;
-          import net.minecraft.nbt.*;
-          import net.minecraft.network.chat.Component;
-          import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
-          import net.minecraft.server.level.ServerLevel;
-          import net.minecraft.sounds.*;
-          import net.minecraft.world.*;
-          import net.minecraft.world.entity.player.Player;
-          import net.minecraft.world.item.*;
-          import net.minecraft.world.level.Level;
-          import net.minecraft.world.level.block.*;
-          import net.minecraft.world.level.block.entity.*;
-          import net.minecraft.world.level.block.state.BlockState;
-
-          public class WorkEntity extends BlockEntity {
-
-              public ItemStack metal=ItemStack.EMPTY;
-              public ItemStack additive=ItemStack.EMPTY;
-              public ItemStack output=ItemStack.EMPTY;
-
-              public int fuel=0;
-              public int heat=20;
-              public int cooking=0;
-
-              public UUID owner;
-              public String ownerName="";
-
-              public WorkEntity(
-                  BlockPos pos,
-                  BlockState state
-              ) {
-                  super(WorkEntities.WORK.get(),pos,state);
-              }
-
-              public String machine() {
-
-                  if (getBlockState().getBlock()
-                      instanceof WorkBlock block) {
-
-                      return block.machine;
-                  }
-
-                  return "";
-              }
-
-              @Override
-              protected void saveAdditional(CompoundTag tag) {
-
-                  super.saveAdditional(tag);
-
-                  tag.put(
-                      "Metal",
-                      metal.save(new CompoundTag())
-                  );
-
-                  tag.put(
-                      "Additive",
-                      additive.save(new CompoundTag())
-                  );
-
-                  tag.put(
-                      "Output",
-                      output.save(new CompoundTag())
-                  );
-
-                  tag.putInt("Fuel",fuel);
-                  tag.putInt("Heat",heat);
-                  tag.putInt("Cooking",cooking);
-
-                  if (owner!=null) {
-                      tag.putUUID("Owner",owner);
-                      tag.putString("OwnerName",ownerName);
-                  }
-              }
-
-              @Override
-              public void load(CompoundTag tag) {
-
-                  super.load(tag);
-
-                  metal=ItemStack.of(
-                      tag.getCompound("Metal")
-                  );
-
-                  additive=ItemStack.of(
-                      tag.getCompound("Additive")
-                  );
-
-                  output=ItemStack.of(
-                      tag.getCompound("Output")
-                  );
-
-                  fuel=Math.max(0,tag.getInt("Fuel"));
-                  heat=Math.max(20,tag.getInt("Heat"));
-                  cooking=Math.max(0,tag.getInt("Cooking"));
-
-                  owner=tag.hasUUID("Owner")
-                      ? tag.getUUID("Owner") : null;
-
-                  ownerName=tag.getString("OwnerName");
-              }
-
-              @Override
-              public CompoundTag getUpdateTag() {
-                  return saveWithoutMetadata();
-              }
-
-              @Override
-              public ClientboundBlockEntityDataPacket
-                  getUpdatePacket() {
-
-                  return ClientboundBlockEntityDataPacket.create(
-                      this
-                  );
-              }
-
-              private void sync() {
-
-                  setChanged();
-
-                  if (level==null || level.isClientSide) {
-                      return;
-                  }
-
-                  BlockState state=getBlockState();
-
-                  boolean lit=fuel>0 && (
-                      machine().equals("smithing_forge") ||
-                      machine().equals("alloy_crucible")
-                  );
-
-                  if (state.getValue(WorkBlock.LIT)!=lit) {
-
-                      state=state.setValue(
-                          WorkBlock.LIT,lit
-                      );
-
-                      level.setBlock(
-                          worldPosition,state,3
-                      );
-                  }
-
-                  level.sendBlockUpdated(
-                      worldPosition,state,state,3
-                  );
-              }
-
-              public static void tick(
-                  Level level,
-                  BlockPos pos,
-                  BlockState state,
-                  WorkEntity work
-              ) {
-
-                  if (level.isClientSide) return;
-
-                  if (level.getGameTime()%5!=0) return;
-
-                  String machine=work.machine();
-
-                  if (machine.equals("workshop_deed")) {
-                      return;
-                  }
-
-                  boolean dirty=false;
-                  boolean update=false;
-
-                  if (work.fuel>0) {
-
-                      work.fuel=Math.max(0,work.fuel-5);
-
-                      dirty=true;
-
-                      if (work.fuel==0) {
-                          update=true;
-                      }
-                  }
-
-                  if (machine.equals("smithing_forge") &&
-                      !work.metal.isEmpty()) {
-
-                      CompoundTag tag=
-                          work.metal.getOrCreateTag();
-
-                      Content.Material material=
-                          Content.MATERIALS.get(
-                              tag.getString("Material")
-                          );
-
-                      if (material!=null) {
-
-                          int target=
-                              material.temperature();
-
-                          if (work.fuel>0) {
-
-                              int increase=Math.max(
-                                  8,target/80
-                              );
-
-                              work.heat=Math.min(
-                                  target+350,
-                                  work.heat+increase
-                              );
-
-                              if (work.heat>target+220 &&
-                                  level.getGameTime()%20==0) {
-
-                                  tag.putInt(
-                                      "OverheatPenalty",
-                                      Math.min(
-                                          35,
-                                          tag.getInt(
-                                              "OverheatPenalty"
-                                          )+1
-                                      )
-                                  );
-                              }
-
-                          } else {
-
-                              work.heat=Math.max(
-                                  20,work.heat-3
-                              );
+              private boolean handleAnvil(Level level, BlockPos pos, Player player,
+                                          StorageBlockEntity storage) {
+                  ItemStack mainHand = player.getMainHandItem();
+                  ItemStack offHand = player.getOffhandItem();
+
+                  if (mainHand.is(ModItems.FORGING_HAMMER.get())
+                          && offHand.is(ModItems.HOT_IRON_INGOT.get())) {
+                      int hit = storage.advanceForgeProgress();
+
+                      level.playSound(null, pos, SoundEvents.ANVIL_USE,
+                              SoundSource.BLOCKS, 0.8F, 0.85F + hit * 0.04F);
+
+                      player.displayClientMessage(
+                              Component.literal("Ковка: " + Math.min(hit, 4) + "/4"),
+                              true);
+
+                      if (hit >= 4) {
+                          storage.resetForgeProgress();
+                          if (!player.getAbilities().instabuild) {
+                              offHand.shrink(1);
                           }
-
-                          tag.putInt(
-                              "Temperature",work.heat
-                          );
-
-                          tag.putLong(
-                              "LastHeat",
-                              level.getGameTime()
-                          );
-
-                          dirty=true;
-
-                          if (level.getGameTime()%20==0) {
-                              update=true;
-                          }
+                          give(player, new ItemStack(ModItems.KATANA_BLADE.get()));
+                          player.displayClientMessage(
+                                  Component.literal("Заготовка катаны готова. Закали её водой."),
+                                  true);
                       }
+                      return true;
                   }
 
-                  if (machine.equals("alloy_crucible") &&
-                      work.fuel>0 &&
-                      work.output.isEmpty()) {
-
-                      int duration=work.recipeDuration();
-
-                      if (duration>0) {
-
-                          work.cooking+=5;
-                          dirty=true;
-
-                          if (work.cooking>=duration) {
-
-                              boolean bronze=
-                                  work.metal.is(
-                                      Items.COPPER_INGOT
-                                  );
-
-                              work.output=new ItemStack(
-                                  Content.item(
-                                      bronze
-                                          ? "bronze_ingot"
-                                          : "steel_ingot"
-                                  ),
-                                  bronze ? 4 : 3
-                              );
-
-                              work.metal.shrink(3);
-                              work.additive.shrink(1);
-                              work.cooking=0;
-
-                              level.playSound(
-                                  null,pos,
-                                  SoundEvents.FIRE_EXTINGUISH,
-                                  SoundSource.BLOCKS,
-                                  0.8F,1.2F
-                              );
-
-                              update=true;
-                          }
-
-                          if (level.getGameTime()%20==0) {
-                              update=true;
-                          }
+                  if (mainHand.is(ModItems.KATANA_BLADE.get())
+                          && offHand.is(Items.WATER_BUCKET)) {
+                      if (!player.getAbilities().instabuild) {
+                          mainHand.shrink(1);
+                          offHand.shrink(1);
+                          give(player, new ItemStack(Items.BUCKET));
                       }
+
+                      give(player, new ItemStack(ModItems.KATANA.get()));
+                      level.playSound(null, pos, SoundEvents.GENERIC_SPLASH,
+                              SoundSource.BLOCKS, 0.8F, 1.0F);
+                      player.displayClientMessage(
+                              Component.literal("Катана закалена!"),
+                              true);
+                      return true;
                   }
 
-                  if (update) {
-                      work.sync();
-                  } else if (dirty) {
-                      work.setChanged();
-                  }
+                  return false;
               }
 
-              private int recipeDuration() {
-
-                  if (metal.getCount()<3 ||
-                      additive.isEmpty()) {
-                      return 0;
-                  }
-
-                  if (metal.is(Items.COPPER_INGOT) &&
-                      additive.is(Content.item("tin_ingot"))) {
-                      return 300;
-                  }
-
-                  if (metal.is(Items.IRON_INGOT) &&
-                      additive.is(Items.COAL)) {
-                      return 400;
-                  }
-
-                  return 0;
-              }
-
-              private static int fuelTime(ItemStack stack) {
-
-                  if (stack.is(Items.COAL) ||
-                      stack.is(Items.CHARCOAL)) return 1200;
-
-                  if (stack.is(Items.COAL_BLOCK)) return 12000;
-                  if (stack.is(Items.BLAZE_ROD)) return 3600;
-                  if (stack.is(Items.LAVA_BUCKET)) return 18000;
-
-                  return 0;
-              }
-
-              private static void message(
-                  Player player,
-                  String text
-              ) {
-                  player.displayClientMessage(
-                      Component.literal(text),true
-                  );
-              }
-
-              private static void give(
-                  Player player,
-                  ItemStack stack
-              ) {
-
-                  if (stack.isEmpty()) return;
-
+              private void give(Player player, ItemStack stack) {
                   if (!player.getInventory().add(stack)) {
-                      player.drop(stack,false);
+                      player.drop(stack, false);
                   }
-              }
-
-              private static ItemStack take(
-                  Player player,
-                  ItemStack stack,
-                  int amount
-              ) {
-
-                  ItemStack result=stack.copy();
-                  result.setCount(amount);
-
-                  if (!player.isCreative()) {
-                      stack.shrink(amount);
-                  }
-
-                  return result;
-              }
-
-              public void interact(Player player) {
-
-                  if (level==null || level.isClientSide) {
-                      return;
-                  }
-
-                  ItemStack hand=player.getMainHandItem();
-
-                  String type=machine();
-
-                  if (type.equals("workshop_deed")) {
-
-                      purchase(player);
-
-                      return;
-                  }
-
-                  if (owner!=null &&
-                      !owner.equals(player.getUUID()) &&
-                      !player.hasPermissions(2)) {
-
-                      message(
-                          player,
-                          "§cМастерская принадлежит: "+
-                          ownerName
-                      );
-
-                      return;
-                  }
-
-                  if (type.equals("master_anvil")) {
-
-                      useAnvil(player,hand);
-
-                      return;
-                  }
-
-                  boolean steelIngredient=
-                      type.equals("alloy_crucible") &&
-                      metal.is(Items.IRON_INGOT) &&
-                      hand.is(Items.COAL) &&
-                      additive.isEmpty() &&
-                      fuel>0;
-
-                  int burn=fuelTime(hand);
-
-                  if (burn>0 && !steelIngredient) {
-
-                      if (fuel>36000-burn) {
-
-                          message(
-                              player,
-                              "§cТопливное хранилище заполнено"
-                          );
-
-                          return;
-                      }
-
-                      boolean lava=hand.is(Items.LAVA_BUCKET);
-
-                      if (!player.isCreative()) {
-
-                          hand.shrink(1);
-
-                          if (lava) {
-                              give(
-                                  player,
-                                  new ItemStack(Items.BUCKET)
-                              );
-                          }
-                      }
-
-                      fuel+=burn;
-
-                      level.playSound(
-                          null,worldPosition,
-                          SoundEvents.FIRECHARGE_USE,
-                          SoundSource.BLOCKS,
-                          0.8F,1.0F
-                      );
-
-                      message(
-                          player,
-                          "§6Топливо: "+fuel/20+" сек."
-                      );
-
-                      sync();
-
-                      return;
-                  }
-
-                  if (type.equals("smithing_forge")) {
-                      useForge(player,hand);
-                  }
-
-                  if (type.equals("alloy_crucible")) {
-                      useCrucible(player,hand);
-                  }
-              }
-
-              private void useForge(
-                  Player player,
-                  ItemStack hand
-              ) {
-
-                  long now=level.getGameTime();
-
-                  if (hand.isEmpty()) {
-
-                      if (metal.isEmpty()) {
-
-                          message(
-                              player,
-                              "§6Горн пуст. Топливо: "+
-                              fuel/20+" сек."
-                          );
-
-                      } else {
-
-                          CompoundTag data=
-                              metal.getOrCreateTag();
-
-                          Content.Material material=
-                              Content.MATERIALS.get(
-                                  data.getString("Material")
-                              );
-
-                          if (material==null) return;
-
-                          int ideal=material.temperature();
-
-                          String status=
-                              heat>ideal+220
-                                  ? "§cПЕРЕГРЕВ"
-                                  : heat>=ideal-100
-                                      ? "§aГотово"
-                                      : "§eНагрев";
-
-                          message(
-                              player,
-                              status+" §f"+heat+
-                              "/"+ideal+" °C §6Топливо: "+
-                              fuel/20+" с."
-                          );
-                      }
-
-                      return;
-                  }
-
-                  if (hand.is(Content.item("smithing_tongs"))) {
-
-                      if (metal.isEmpty()) {
-
-                          message(player,"§7Горн пуст");
-
-                          return;
-                      }
-
-                      ItemStack result=metal;
-
-                      metal=ItemStack.EMPTY;
-
-                      result.getOrCreateTag().putInt(
-                          "Temperature",heat
-                      );
-
-                      result.getOrCreateTag().putLong(
-                          "LastHeat",now
-                      );
-
-                      give(player,result);
-
-                      hand.hurtAndBreak(
-                          1,player,
-                          p->p.broadcastBreakEvent(
-                              InteractionHand.MAIN_HAND
-                          )
-                      );
-
-                      heat=20;
-
-                      message(
-                          player,
-                          "§6Заготовка извлечена"
-                      );
-
-                      sync();
-
-                      return;
-                  }
-
-                  if (!metal.isEmpty()) {
-
-                      message(
-                          player,
-                          "§cСначала извлеки заготовку клещами"
-                      );
-
-                      return;
-                  }
-
-                  if (fuel<=0) {
-
-                      message(
-                          player,
-                          "§cСначала разожги горн"
-                      );
-
-                      return;
-                  }
-
-                  if (hand.is(Content.item("metal_blank"))) {
-
-                      CompoundTag data=hand.getTag();
-
-                      if (data==null ||
-                          !Content.MATERIALS.containsKey(
-                              data.getString("Material")
-                          )) {
-
-                          message(player,"§cНеизвестный материал");
-
-                          return;
-                      }
-
-                      heat=ForgeEvents.temperature(
-                          hand,now
-                      );
-
-                      metal=take(player,hand,1);
-
-                      message(
-                          player,
-                          "§6Повторный нагрев начат"
-                      );
-
-                      sync();
-
-                      return;
-                  }
-
-                  String material=Content.materialOf(hand);
-
-                  if (material.isEmpty() ||
-                      hand.getCount()<3) {
-
-                      message(
-                          player,
-                          "§cНужно три металлических слитка"
-                      );
-
-                      return;
-                  }
-
-                  String shape=Skills.data(player)
-                      .getString("ForgeShape");
-
-                  if (!ForgeEvents.SHAPES.contains(shape)) {
-                      shape="pickaxe";
-                  }
-
-                  ItemStack off=player.getOffhandItem();
-
-                  if (off.is(Items.CHERRY_PLANKS)) {
-                      shape="katana";
-                  }
-
-                  if (shape.equals("katana") &&
-                      !off.is(Items.CHERRY_PLANKS)) {
-
-                      message(
-                          player,
-                          "§cНужны вишнёвые доски во второй руке"
-                      );
-
-                      return;
-                  }
-
-                  if (!player.isCreative()) {
-
-                      hand.shrink(3);
-
-                      if (shape.equals("katana")) {
-                          off.shrink(1);
-                      }
-                  }
-
-                  metal=new ItemStack(
-                      Content.item("metal_blank")
-                  );
-
-                  CompoundTag tag=metal.getOrCreateTag();
-
-                  tag.putString("Material",material);
-                  tag.putString("Tool",shape);
-                  tag.putInt("Progress",0);
-                  tag.putInt("Temperature",20);
-                  tag.putLong("LastHeat",now);
-
-                  heat=20;
-
-                  message(
-                      player,
-                      "§6Начат нагрев металла"
-                  );
-
-                  sync();
-              }
-
-              private void useAnvil(
-                  Player player,
-                  ItemStack hand
-              ) {
-
-                  long now=level.getGameTime();
-
-                  if (hand.isEmpty()) {
-
-                      if (metal.isEmpty()) {
-
-                          message(
-                              player,
-                              "§7Наковальня свободна"
-                          );
-
-                          return;
-                      }
-
-                      CompoundTag tag=
-                          metal.getOrCreateTag();
-
-                      message(
-                          player,
-                          "§6Ковка: "+
-                          tag.getInt("Progress")+
-                          "/8 §c"+
-                          ForgeEvents.temperature(metal,now)+
-                          " °C"
-                      );
-
-                      return;
-                  }
-
-                  if (hand.is(Content.item("metal_blank"))) {
-
-                      if (!metal.isEmpty()) {
-
-                          message(
-                              player,
-                              "§cНа наковальне уже есть металл"
-                          );
-
-                          return;
-                      }
-
-                      CompoundTag data=hand.getTag();
-
-                      if (data==null ||
-                          !Content.MATERIALS.containsKey(
-                              data.getString("Material")
-                          )) {
-
-                          message(
-                              player,
-                              "§cНеизвестная заготовка"
-                          );
-
-                          return;
-                      }
-
-                      metal=take(player,hand,1);
-
-                      level.playSound(
-                          null,worldPosition,
-                          SoundEvents.ANVIL_PLACE,
-                          SoundSource.BLOCKS,
-                          0.7F,1.2F
-                      );
-
-                      message(
-                          player,
-                          "§6Заготовка на наковальне"
-                      );
-
-                      sync();
-
-                      return;
-                  }
-
-                  if (hand.is(Content.item("smithing_tongs"))) {
-
-                      if (metal.isEmpty()) {
-
-                          message(player,"§7Наковальня пуста");
-
-                          return;
-                      }
-
-                      ItemStack result=metal;
-
-                      metal=ItemStack.EMPTY;
-
-                      give(player,result);
-
-                      hand.hurtAndBreak(
-                          1,player,
-                          p->p.broadcastBreakEvent(
-                              InteractionHand.MAIN_HAND
-                          )
-                      );
-
-                      sync();
-
-                      return;
-                  }
-
-                  Content.Info info=Content.info(hand);
-
-                  if (info==null ||
-                      !info.kind().equals("hammer")) {
-
-                      message(
-                          player,
-                          "§eИспользуй кузнечный молот"
-                      );
-
-                      return;
-                  }
-
-                  if (metal.isEmpty()) {
-
-                      message(
-                          player,
-                          "§cПоложи заготовку на наковальню"
-                      );
-
-                      return;
-                  }
-
-                  CompoundTag tag=metal.getOrCreateTag();
-
-                  Content.Material material=
-                      Content.MATERIALS.get(
-                          tag.getString("Material")
-                      );
-
-                  if (material==null) return;
-
-                  int progress=tag.getInt("Progress");
-
-                  if (progress>=8) {
-
-                      message(
-                          player,
-                          "§aГотово! Сними изделие клещами"
-                      );
-
-                      return;
-                  }
-
-                  long last=tag.getLong("LastHit");
-                  long elapsed=now-last;
-
-                  if (last!=0 && elapsed<10) {
-                      return;
-                  }
-
-                  int temperature=
-                      ForgeEvents.temperature(metal,now);
-
-                  int ideal=material.temperature();
-
-                  if (temperature<ideal*0.55) {
-
-                      message(
-                          player,
-                          "§cМеталл остыл. Требуется повторный нагрев"
-                      );
-
-                      return;
-                  }
-
-                  int timing=
-                      last==0 ? 100 :
-                      elapsed>=14 && elapsed<=22 ? 100 :
-                      elapsed>=12 && elapsed<=27 ? 80 :
-                      elapsed>=10 && elapsed<=36 ? 55 : 10;
-
-                  int temperatureScore=Math.max(
-                      0,
-                      100-Math.max(
-                          0,
-                          Math.abs(temperature-ideal)-100
-                      )/3
-                  );
-
-                  progress++;
-
-                  tag.putInt("Progress",progress);
-
-                  tag.putInt(
-                      "TempPoints",
-                      tag.getInt("TempPoints")+
-                      temperatureScore
-                  );
-
-                  tag.putInt(
-                      "RhythmPoints",
-                      tag.getInt("RhythmPoints")+timing
-                  );
-
-                  tag.putInt(
-                      "HammerPoints",
-                      tag.getInt("HammerPoints")+
-                      Expansion.hammerBonus(info.material())
-                  );
-
-                  tag.putInt(
-                      "HammerBonus",
-                      tag.getInt("HammerPoints")/8
-                  );
-
-                  tag.putInt("AnvilBonus",3);
-                  tag.putInt("Temperature",temperature-10);
-                  tag.putLong("LastHeat",now);
-                  tag.putLong("LastHit",now);
-
-                  hand.hurtAndBreak(
-                      1,player,
-                      p->p.broadcastBreakEvent(
-                          InteractionHand.MAIN_HAND
-                      )
-                  );
-
-                  level.playSound(
-                      null,worldPosition,
-                      SoundEvents.ANVIL_USE,
-                      SoundSource.BLOCKS,
-                      0.7F,
-                      1.0F+level.random.nextFloat()*0.3F
-                  );
-
-                  if (level instanceof ServerLevel server) {
-
-                      server.sendParticles(
-                          ParticleTypes.CRIT,
-                          worldPosition.getX()+0.5,
-                          worldPosition.getY()+1.1,
-                          worldPosition.getZ()+0.5,
-                          12,0.2,0.1,0.2,0.08
-                      );
-
-                      server.sendParticles(
-                          ParticleTypes.SMALL_FLAME,
-                          worldPosition.getX()+0.5,
-                          worldPosition.getY()+1.1,
-                          worldPosition.getZ()+0.5,
-                          4,0.15,0.1,0.15,0.02
-                      );
-                  }
-
-                  message(
-                      player,
-                      "§6Ковка "+progress+
-                      "/8 §c"+(temperature-10)+
-                      " °C §bРитм "+timing+"%"
-                  );
-
-                  sync();
-              }
-
-              private void useCrucible(
-                  Player player,
-                  ItemStack hand
-              ) {
-
-                  if (hand.isEmpty()) {
-
-                      if (!output.isEmpty()) {
-
-                          ItemStack result=output;
-
-                          output=ItemStack.EMPTY;
-
-                          give(player,result);
-
-                          message(
-                              player,
-                              "§aСплав получен"
-                          );
-
-                          sync();
-
-                          return;
-                      }
-
-                      int duration=recipeDuration();
-
-                      String status=duration>0
-                          ? "§6Плавление: "+
-                              cooking*100/duration+"%"
-                          : "§eМеталл: "+
-                              metal.getCount()+
-                              " Добавка: "+
-                              additive.getCount();
-
-                      message(
-                          player,
-                          status+" §7Топливо: "+
-                          fuel/20+" сек."
-                      );
-
-                      return;
-                  }
-
-                  if (hand.is(Content.item("smithing_tongs"))) {
-
-                      if (!output.isEmpty()) {
-
-                          ItemStack result=output;
-
-                          output=ItemStack.EMPTY;
-
-                          give(player,result);
-
-                      } else {
-
-                          ItemStack first=metal;
-                          ItemStack second=additive;
-
-                          metal=ItemStack.EMPTY;
-                          additive=ItemStack.EMPTY;
-                          cooking=0;
-
-                          give(player,first);
-                          give(player,second);
-                      }
-
-                      sync();
-
-                      return;
-                  }
-
-                  if (!output.isEmpty()) {
-
-                      message(
-                          player,
-                          "§cСначала забери готовый сплав"
-                      );
-
-                      return;
-                  }
-
-                  if (hand.is(Items.COPPER_INGOT) ||
-                      hand.is(Items.IRON_INGOT)) {
-
-                      if (!metal.isEmpty() &&
-                          !metal.is(hand.getItem())) {
-
-                          message(
-                              player,
-                              "§cНельзя смешивать эти металлы"
-                          );
-
-                          return;
-                      }
-
-                      int amount=Math.min(
-                          3-metal.getCount(),
-                          hand.getCount()
-                      );
-
-                      if (amount<=0) {
-
-                          message(
-                              player,
-                              "§eДостаточно основного металла"
-                          );
-
-                          return;
-                      }
-
-                      ItemStack part=take(
-                          player,hand,amount
-                      );
-
-                      if (metal.isEmpty()) {
-                          metal=part;
-                      } else {
-                          metal.grow(amount);
-                      }
-
-                      message(
-                          player,
-                          "§6Основной металл: "+
-                          metal.getCount()+"/3"
-                      );
-
-                      sync();
-
-                      return;
-                  }
-
-                  boolean valid=
-                      metal.is(Items.COPPER_INGOT) &&
-                      hand.is(Content.item("tin_ingot")) ||
-                      metal.is(Items.IRON_INGOT) &&
-                      hand.is(Items.COAL);
-
-                  if (valid && additive.isEmpty()) {
-
-                      additive=take(player,hand,1);
-
-                      message(
-                          player,
-                          "§aДобавка помещена в тигель"
-                      );
-
-                      sync();
-
-                      return;
-                  }
-
-                  message(
-                      player,
-                      "§cНеподходящий ингредиент"
-                  );
-              }
-
-              private void purchase(Player player) {
-
-                  if (owner!=null) {
-
-                      message(
-                          player,
-                          "§6Владелец: "+ownerName
-                      );
-
-                      return;
-                  }
-
-                  ItemStack hand=player.getMainHandItem();
-
-                  if (!hand.is(Items.EMERALD) ||
-                      hand.getCount()<32) {
-
-                      message(
-                          player,
-                          "§6Кузница Акиры — 32 изумруда"
-                      );
-
-                      return;
-                  }
-
-                  if (!player.isCreative()) {
-                      hand.shrink(32);
-                  }
-
-                  owner=player.getUUID();
-
-                  ownerName=player.getGameProfile().getName();
-
-                  for (BlockPos pos : BlockPos.betweenClosed(
-                      worldPosition.offset(-6,-2,-6),
-                      worldPosition.offset(6,3,6)
-                  )) {
-
-                      if (level.getBlockEntity(pos)
-                          instanceof WorkEntity work &&
-                          work.owner==null &&
-                          !work.machine().equals("workshop_deed")) {
-
-                          work.owner=owner;
-                          work.ownerName=ownerName;
-                          work.sync();
-                      }
-                  }
-
-                  Skills.data(player).putBoolean(
-                      "OwnsAkiraWorkshop",true
-                  );
-
-                  player.sendSystemMessage(
-                      Component.literal(
-                          "§6★ Ты приобрёл кузницу в Акире!"
-                      )
-                  );
-
-                  sync();
-              }
-
-              public void dropContents() {
-
-                  if (level==null || level.isClientSide) {
-                      return;
-                  }
-
-                  for (ItemStack stack :
-                      new ItemStack[]{metal,additive,output}) {
-
-                      if (!stack.isEmpty()) {
-
-                          Block.popResource(
-                              level,worldPosition,stack
-                          );
-                      }
-                  }
-
-                  metal=ItemStack.EMPTY;
-                  additive=ItemStack.EMPTY;
-                  output=ItemStack.EMPTY;
-
-                  setChanged();
               }
           }
           EOF
 
-      - name: Create visible metal and molten alloy rendering
-        run: |
-          cd project/src/main/java/com/legendforge
+          cat > src/main/java/com/legendforge/menu/StorageMenu.java <<'EOF'
+          package com.legendforge.menu;
 
-          cat > WorkRenderer.java <<'EOF'
-          package com.legendforge;
+          import com.legendforge.block.entity.StorageBlockEntity;
+          import com.legendforge.registry.ModMenus;
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.network.FriendlyByteBuf;
+          import net.minecraft.world.entity.player.Inventory;
+          import net.minecraft.world.entity.player.Player;
+          import net.minecraft.world.inventory.AbstractContainerMenu;
+          import net.minecraft.world.inventory.ContainerLevelAccess;
+          import net.minecraft.world.inventory.Slot;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.level.block.entity.BlockEntity;
+          import net.minecraftforge.items.SlotItemHandler;
 
-          import com.mojang.blaze3d.vertex.PoseStack;
+          public class StorageMenu extends AbstractContainerMenu {
+              private final StorageBlockEntity blockEntity;
 
-          import net.minecraft.client.renderer.MultiBufferSource;
-          import net.minecraft.client.renderer.block.BlockRenderDispatcher;
-          import net.minecraft.client.renderer.blockentity.*;
-          import net.minecraft.client.renderer.texture.OverlayTexture;
-          import net.minecraft.nbt.CompoundTag;
-          import net.minecraft.world.item.*;
-          import net.minecraft.world.level.block.*;
+              public StorageMenu(int containerId, Inventory playerInventory, FriendlyByteBuf buffer) {
+                  this(containerId, playerInventory, findBlockEntity(playerInventory, buffer.readBlockPos()));
+              }
+
+              public StorageMenu(int containerId, Inventory playerInventory, StorageBlockEntity blockEntity) {
+                  super(ModMenus.STORAGE.get(), containerId);
+                  this.blockEntity = blockEntity;
+
+                  for (int i = 0; i < 9; i++) {
+                      addSlot(new SlotItemHandler(blockEntity.getInventory(), i,
+                              8 + i * 18, 18));
+                  }
+
+                  for (int row = 0; row < 3; row++) {
+                      for (int column = 0; column < 9; column++) {
+                          addSlot(new Slot(playerInventory,
+                                  column + row * 9 + 9,
+                                  8 + column * 18,
+                                  50 + row * 18));
+                      }
+                  }
+
+                  for (int column = 0; column < 9; column++) {
+                      addSlot(new Slot(playerInventory, column,
+                              8 + column * 18, 108));
+                  }
+              }
+
+              private static StorageBlockEntity findBlockEntity(Inventory inventory, BlockPos pos) {
+                  BlockEntity blockEntity = inventory.player.level().getBlockEntity(pos);
+                  if (blockEntity instanceof StorageBlockEntity storage) {
+                      return storage;
+                  }
+                  throw new IllegalStateException("Не найдена кузнечная станция: " + pos);
+              }
+
+              @Override
+              public ItemStack quickMoveStack(Player player, int index) {
+                  if (index < 0 || index >= slots.size()) {
+                      return ItemStack.EMPTY;
+                  }
+
+                  Slot slot = slots.get(index);
+                  if (!slot.hasItem()) {
+                      return ItemStack.EMPTY;
+                  }
+
+                  ItemStack source = slot.getItem();
+                  ItemStack copy = source.copy();
+
+                  if (index < 9) {
+                      if (!moveItemStackTo(source, 9, slots.size(), true)) {
+                          return ItemStack.EMPTY;
+                      }
+                  } else if (!moveItemStackTo(source, 0, 9, false)) {
+                      return ItemStack.EMPTY;
+                  }
+
+                  if (source.isEmpty()) {
+                      slot.set(ItemStack.EMPTY);
+                  } else {
+                      slot.setChanged();
+                  }
+
+                  if (source.getCount() == copy.getCount()) {
+                      return ItemStack.EMPTY;
+                  }
+
+                  slot.onTake(player, source);
+                  return copy;
+              }
+
+              @Override
+              public boolean stillValid(Player player) {
+                  return stillValid(
+                          ContainerLevelAccess.create(blockEntity.getLevel(), blockEntity.getBlockPos()),
+                          player,
+                          blockEntity.getBlockState().getBlock());
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/legendforge/client/StorageScreen.java <<'EOF'
+          package com.legendforge.client;
+
+          import com.legendforge.menu.StorageMenu;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.world.entity.player.Inventory;
+          import net.minecraft.world.inventory.Slot;
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+
+          public class StorageScreen extends AbstractContainerScreen<StorageMenu> {
+              public StorageScreen(StorageMenu menu, Inventory inventory, Component title) {
+                  super(menu, inventory, title);
+                  imageWidth = 176;
+                  imageHeight = 136;
+              }
+
+              @Override
+              protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
+                  graphics.fill(leftPos, topPos, leftPos + imageWidth, topPos + imageHeight,
+                          0xFF44372A);
+
+                  for (Slot slot : menu.slots) {
+                      int x = leftPos + slot.x;
+                      int y = topPos + slot.y;
+                      graphics.fill(x, y, x + 18, y + 18, 0xFF171411);
+                      graphics.fill(x + 1, y + 1, x + 17, y + 17, 0xFF8A765F);
+                  }
+              }
+
+              @Override
+              protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
+                  graphics.drawString(font, title, 8, 5, 0xFFFFFF, false);
+                  graphics.drawString(font, Component.literal("Инвентарь"), 8, 39,
+                          0xE8D8BD, false);
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/legendforge/client/ClientModEvents.java <<'EOF'
+          package com.legendforge.client;
+
+          import com.legendforge.LegendForge;
+          import com.legendforge.registry.ModMenus;
+          import net.minecraft.client.gui.screens.MenuScreens;
           import net.minecraftforge.api.distmarker.Dist;
-          import net.minecraftforge.client.event.EntityRenderersEvent;
+          import net.minecraftforge.client.event.RegisterMenuScreensEvent;
           import net.minecraftforge.eventbus.api.SubscribeEvent;
           import net.minecraftforge.fml.common.Mod;
 
           @Mod.EventBusSubscriber(
-              modid=LegendForge.MODID,
-              bus=Mod.EventBusSubscriber.Bus.MOD,
-              value=Dist.CLIENT
-          )
-          public class WorkRenderer
-              implements BlockEntityRenderer<WorkEntity> {
-
-              private final BlockRenderDispatcher blocks;
-
-              public WorkRenderer(
-                  BlockEntityRendererProvider.Context context
-              ) {
-                  blocks=context.getBlockRenderDispatcher();
-              }
+                  modid = LegendForge.MODID,
+                  bus = Mod.EventBusSubscriber.Bus.MOD,
+                  value = Dist.CLIENT)
+          public final class ClientModEvents {
+              private ClientModEvents() {}
 
               @SubscribeEvent
-              public static void register(
-                  EntityRenderersEvent.RegisterRenderers event
-              ) {
-
-                  event.registerBlockEntityRenderer(
-                      WorkEntities.WORK.get(),
-                      WorkRenderer::new
-                  );
-              }
-
-              private void part(
-                  PoseStack pose,
-                  MultiBufferSource buffers,
-                  int light,
-                  Block block,
-                  float x,float y,float z,
-                  float width,float height,float depth
-              ) {
-
-                  pose.pushPose();
-
-                  pose.translate(x,y,z);
-                  pose.scale(width,height,depth);
-
-                  blocks.renderSingleBlock(
-                      block.defaultBlockState(),
-                      pose,buffers,
-                      light,
-                      OverlayTexture.NO_OVERLAY
-                  );
-
-                  pose.popPose();
-              }
-
-              private Block temperatureColor(
-                  WorkEntity work
-              ) {
-
-                  if (work.metal.isEmpty() ||
-                      work.getLevel()==null) {
-                      return Blocks.IRON_BLOCK;
-                  }
-
-                  CompoundTag tag=work.metal.getTag();
-
-                  if (tag==null) return Blocks.IRON_BLOCK;
-
-                  Content.Material material=
-                      Content.MATERIALS.get(
-                          tag.getString("Material")
-                      );
-
-                  if (material==null) {
-                      return Blocks.IRON_BLOCK;
-                  }
-
-                  float ratio=ForgeEvents.temperature(
-                      work.metal,
-                      work.getLevel().getGameTime()
-                  )/(float)material.temperature();
-
-                  if (ratio>=1.05F) return Blocks.PEARLESCENT_FROGLIGHT;
-                  if (ratio>=0.90F) return Blocks.YELLOW_CONCRETE;
-                  if (ratio>=0.72F) return Blocks.ORANGE_CONCRETE;
-                  if (ratio>=0.55F) return Blocks.RED_CONCRETE;
-                  if (ratio>=0.35F) return Blocks.RED_TERRACOTTA;
-
-                  return Blocks.IRON_BLOCK;
-              }
-
-              @Override
-              public void render(
-                  WorkEntity work,
-                  float partial,
-                  PoseStack pose,
-                  MultiBufferSource buffers,
-                  int light,
-                  int overlay
-              ) {
-
-                  if (work.getLevel()==null) return;
-
-                  String type=work.machine();
-
-                  if (type.equals("master_anvil") &&
-                      !work.metal.isEmpty()) {
-
-                      CompoundTag tag=work.metal.getTag();
-
-                      if (tag==null) return;
-
-                      int progress=tag.getInt("Progress");
-
-                      String shape=tag.getString("Tool");
-
-                      Block color=temperatureColor(work);
-
-                      float length=0.28F+progress*0.063F;
-
-                      float width=0.22F-progress*0.012F;
-
-                      int metalLight=
-                          color==Blocks.IRON_BLOCK
-                              ? light : 15728880;
-
-                      pose.pushPose();
-
-                      if (work.getBlockState()
-                          .getValue(WorkBlock.FACING)
-                          .getAxis()==
-                              net.minecraft.core.Direction.Axis.X) {
-
-                          pose.translate(0.5,0,0.5);
-
-                          pose.mulPose(
-                              com.mojang.math.Axis.YP.rotationDegrees(
-                                  90
-                              )
-                          );
-
-                          pose.translate(-0.5,0,-0.5);
-                      }
-
-                      part(
-                          pose,buffers,metalLight,color,
-                          0.5F-length/2,
-                          1.005F,
-                          0.5F-width/2,
-                          length,
-                          0.045F,
-                          width
-                      );
-
-                      if (progress>=4) {
-
-                          if (shape.equals("pickaxe") ||
-                              shape.equals("hoe") ||
-                              shape.equals("geological_hammer")) {
-
-                              part(
-                                  pose,buffers,metalLight,color,
-                                  0.5F-length/2,
-                                  1.005F,0.40F,
-                                  0.09F,0.05F,0.2F
-                              );
-
-                              part(
-                                  pose,buffers,metalLight,color,
-                                  0.5F+length/2-0.09F,
-                                  1.005F,0.40F,
-                                  0.09F,0.05F,0.2F
-                              );
-
-                          } else if (
-                              shape.equals("axe") ||
-                              shape.equals("battleaxe") ||
-                              shape.equals("warhammer") ||
-                              shape.equals("mining_hammer") ||
-                              shape.equals("mace")
-                          ) {
-
-                              part(
-                                  pose,buffers,metalLight,color,
-                                  0.53F,
-                                  1.005F,
-                                  0.33F,
-                                  0.25F,
-                                  0.08F,
-                                  0.34F
-                              );
-
-                          } else {
-
-                              part(
-                                  pose,buffers,metalLight,color,
-                                  0.5F-length/2-0.06F,
-                                  1.005F,
-                                  0.47F,
-                                  0.08F,0.04F,0.06F
-                              );
-                          }
-                      }
-
-                      pose.popPose();
-                  }
-
-                  if (type.equals("smithing_forge") &&
-                      !work.metal.isEmpty()) {
-
-                      Block color=temperatureColor(work);
-
-                      part(
-                          pose,buffers,
-                          work.heat>400 ? 15728880 : light,
-                          color,
-                          0.28F,0.39F,0.35F,
-                          0.44F,0.10F,0.30F
-                      );
-                  }
-
-                  if (type.equals("alloy_crucible") &&
-                      (!work.metal.isEmpty() ||
-                       !work.output.isEmpty())) {
-
-                      boolean bronze=
-                          work.metal.is(Items.COPPER_INGOT) ||
-                          work.output.is(Content.item("bronze_ingot"));
-
-                      Block color;
-
-                      if (!work.output.isEmpty()) {
-
-                          color=bronze
-                              ? Blocks.ORANGE_CONCRETE
-                              : Blocks.YELLOW_CONCRETE;
-
-                      } else if (work.cooking>0) {
-
-                          color=bronze
-                              ? Blocks.ORANGE_CONCRETE
-                              : Blocks.RED_CONCRETE;
-
-                      } else {
-
-                          color=bronze
-                              ? Blocks.COPPER_BLOCK
-                              : Blocks.IRON_BLOCK;
-                      }
-
-                      part(
-                          pose,buffers,
-                          work.cooking>0 ||
-                          !work.output.isEmpty()
-                              ? 15728880 : light,
-                          color,
-                          0.2F,0.76F,0.2F,
-                          0.6F,0.055F,0.6F
-                      );
-                  }
+              public static void registerScreens(RegisterMenuScreensEvent event) {
+                  event.register(ModMenus.STORAGE.get(), StorageScreen::new);
               }
           }
           EOF
 
-      - name: Generate original Akira settlement
-        run: |
-          cd project/src/main/java/com/legendforge
-
-          cat > AkiraFeature.java <<'EOF'
-          package com.legendforge;
+          cat > src/main/java/com/legendforge/worldgen/SettlementFeature.java <<'EOF'
+          package com.legendforge.worldgen;
 
           import net.minecraft.core.BlockPos;
-          import net.minecraft.world.level.WorldGenLevel;
-          import net.minecraft.world.level.block.*;
+          import net.minecraft.world.level.LevelAccessor;
+          import net.minecraft.world.level.block.Blocks;
           import net.minecraft.world.level.block.state.BlockState;
           import net.minecraft.world.level.levelgen.Heightmap;
-          import net.minecraft.world.level.levelgen.feature.*;
+          import net.minecraft.world.level.levelgen.feature.Feature;
+          import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
           import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
 
-          public class AkiraFeature
-              extends Feature<NoneFeatureConfiguration> {
+          public class SettlementFeature extends Feature<NoneFeatureConfiguration> {
+              private static final int FAILED = Integer.MIN_VALUE;
+              private final int style;
 
-              public AkiraFeature() {
+              public SettlementFeature(int style) {
                   super(NoneFeatureConfiguration.CODEC);
-              }
-
-              private void put(
-                  WorldGenLevel level,
-                  BlockPos center,
-                  int x,int y,int z,
-                  Block block
-              ) {
-
-                  level.setBlock(
-                      center.offset(x,y,z),
-                      block.defaultBlockState(),
-                      2
-                  );
-              }
-
-              private void house(
-                  WorldGenLevel level,
-                  BlockPos center,
-                  int cx,int cz,
-                  boolean forge
-              ) {
-
-                  for (int x=-5;x<=5;x++) {
-                      for (int z=-4;z<=4;z++) {
-
-                          put(
-                              level,center,cx+x,0,cz+z,
-                              Blocks.CHERRY_PLANKS
-                          );
-
-                          if (Math.abs(x)!=5 &&
-                              Math.abs(z)!=4) {
-                              continue;
-                          }
-
-                          for (int y=1;y<=4;y++) {
-
-                              Block wall=Blocks.WHITE_TERRACOTTA;
-
-                              if (Math.abs(x)==5 &&
-                                  Math.abs(z)==4) {
-                                  wall=Blocks.DARK_OAK_LOG;
-                              }
-
-                              if (y==4) {
-                                  wall=Blocks.DARK_OAK_PLANKS;
-                              }
-
-                              if (y==2 &&
-                                  (Math.abs(x)==3 ||
-                                   Math.abs(z)==2)) {
-                                  wall=Blocks.GLASS_PANE;
-                              }
-
-                              if (z==-4 &&
-                                  Math.abs(x)<=1 &&
-                                  y<=3) {
-                                  wall=Blocks.AIR;
-                              }
-
-                              put(
-                                  level,center,
-                                  cx+x,y,cz+z,wall
-                              );
-                          }
-                      }
-                  }
-
-                  for (int x=-6;x<=6;x++) {
-                      for (int z=-5;z<=5;z++) {
-
-                          int y=5+(5-Math.abs(z))/2;
-
-                          put(
-                              level,center,
-                              cx+x,y,cz+z,
-                              Blocks.DEEPSLATE_TILES
-                          );
-                      }
-                  }
-
-                  put(
-                      level,center,cx-3,1,cz-3,
-                      Blocks.LANTERN
-                  );
-
-                  put(
-                      level,center,cx+3,1,cz-3,
-                      Blocks.LANTERN
-                  );
-
-                  if (forge) {
-
-                      put(
-                          level,center,cx-3,1,cz+2,
-                          Content.block("smithing_forge")
-                      );
-
-                      put(
-                          level,center,cx,1,cz+1,
-                          Content.block("master_anvil")
-                      );
-
-                      put(
-                          level,center,cx+3,1,cz+2,
-                          Content.block("alloy_crucible")
-                      );
-
-                      put(
-                          level,center,cx+2,1,cz-2,
-                          Blocks.GRINDSTONE
-                      );
-
-                      put(
-                          level,center,cx-4,1,cz,
-                          Blocks.CRAFTING_TABLE
-                      );
-
-                      put(
-                          level,center,cx+4,1,cz,
-                          Blocks.BARREL
-                      );
-
-                      level.setBlock(
-                          center.offset(cx-2,1,cz-2),
-                          Blocks.WATER_CAULDRON
-                              .defaultBlockState()
-                              .setValue(
-                                  LayeredCauldronBlock.LEVEL,3
-                              ),
-                          2
-                      );
-
-                      put(
-                          level,center,cx,1,cz-3,
-                          Content.block("workshop_deed")
-                      );
-
-                  } else {
-
-                      put(
-                          level,center,cx-3,1,cz+2,
-                          Blocks.BOOKSHELF
-                      );
-
-                      put(
-                          level,center,cx-2,1,cz+2,
-                          Blocks.BOOKSHELF
-                      );
-
-                      put(
-                          level,center,cx+3,1,cz+2,
-                          Blocks.BARREL
-                      );
-
-                      put(
-                          level,center,cx,1,cz,
-                          Blocks.CRAFTING_TABLE
-                      );
-                  }
-              }
-
-              private void tree(
-                  WorldGenLevel level,
-                  BlockPos center,
-                  int x,int z
-              ) {
-
-                  for (int y=1;y<=5;y++) {
-                      put(
-                          level,center,x,y,z,
-                          Blocks.CHERRY_LOG
-                      );
-                  }
-
-                  for (int dx=-2;dx<=2;dx++) {
-                      for (int dz=-2;dz<=2;dz++) {
-                          for (int y=4;y<=6;y++) {
-
-                              if (dx==0 && dz==0 && y<=5) {
-                                  continue;
-                              }
-
-                              if (dx*dx+dz*dz+
-                                  (y-5)*(y-5)>6) {
-                                  continue;
-                              }
-
-                              level.setBlock(
-                                  center.offset(
-                                      x+dx,y,z+dz
-                                  ),
-                                  Blocks.CHERRY_LEAVES
-                                      .defaultBlockState()
-                                      .setValue(
-                                          LeavesBlock.PERSISTENT,
-                                          true
-                                      ),
-                                  2
-                              );
-                          }
-                      }
-                  }
-              }
-
-              private void market(
-                  WorldGenLevel level,
-                  BlockPos center,
-                  int cx,int cz,
-                  Block wool
-              ) {
-
-                  for (int x=-2;x<=2;x++) {
-
-                      put(
-                          level,center,cx+x,1,cz,
-                          Blocks.SPRUCE_PLANKS
-                      );
-
-                      for (int z=-1;z<=1;z++) {
-
-                          put(
-                              level,center,
-                              cx+x,4,cz+z,
-                              x%2==0
-                                  ? wool
-                                  : Blocks.WHITE_WOOL
-                          );
-                      }
-                  }
-
-                  for (int x : new int[]{-2,2}) {
-
-                      for (int y=1;y<=3;y++) {
-
-                          put(
-                              level,center,
-                              cx+x,y,cz+1,
-                              Blocks.DARK_OAK_FENCE
-                          );
-                      }
-                  }
-
-                  put(
-                      level,center,cx,2,cz,
-                      Blocks.LANTERN
-                  );
+                  this.style = style;
               }
 
               @Override
-              public boolean place(
-                  FeaturePlaceContext<NoneFeatureConfiguration> context
-              ) {
+              public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> context) {
+                  LevelAccessor level = context.level();
+                  int centerX = context.origin().getX();
+                  int centerZ = context.origin().getZ();
 
-                  WorldGenLevel level=context.level();
+                  int radius = style == 0 ? 11 : style == 1 ? 15 : 5;
+                  int centerY = findGroundY(level, centerX, centerZ);
+                  if (centerY == FAILED) {
+                      return false;
+                  }
 
-                  int x=(context.origin().getX()&~15)+8;
-                  int z=(context.origin().getZ()&~15)+8;
+                  int size = radius * 2 + 1;
+                  int[][] heights = new int[size][size];
 
-                  boolean runtime=
-                      level instanceof net.minecraft.server.level.ServerLevel;
-
-                  Heightmap.Types heightType=runtime
-                      ? Heightmap.Types.WORLD_SURFACE
-                      : Heightmap.Types.WORLD_SURFACE_WG;
-
-                  int y=level.getHeight(
-                      heightType,x,z
-                  );
-
-                  if (y<62 || y>160) return false;
-
-                  BlockPos center=new BlockPos(x,y,z);
-
-                  for (int dx=-19;dx<=19;dx++) {
-                      for (int dz=-19;dz<=19;dz++) {
-
-                          int ground=level.getHeight(
-                              heightType,x+dx,z+dz
-                          );
-
-                          if (Math.abs(ground-y)>3) {
+                  for (int dx = -radius; dx <= radius; dx++) {
+                      for (int dz = -radius; dz <= radius; dz++) {
+                          int y = findGroundY(level, centerX + dx, centerZ + dz);
+                          if (y == FAILED || Math.abs(y - centerY) > 4) {
                               return false;
                           }
-
-                          BlockPos groundPos=new BlockPos(
-                              x+dx,ground-1,z+dz
-                          );
-
-                          BlockState state=
-                              level.getBlockState(groundPos);
-
-                          if (!state.getFluidState().isEmpty()) {
-                              return false;
-                          }
-
-                          if (!state.is(Blocks.GRASS_BLOCK) &&
-                              !state.is(Blocks.DIRT) &&
-                              !state.is(Blocks.STONE) &&
-                              !state.is(Blocks.GRASS) &&
-                              !state.is(Blocks.TALL_GRASS) &&
-                              !state.is(Blocks.PODZOL)) {
-
-                              return false;
-                          }
-
-                          for (int h=-3;h<=9;h++) {
-
-                              BlockPos check=center.offset(
-                                  dx,h,dz
-                              );
-
-                              BlockState existing=
-                                  level.getBlockState(check);
-
-                              if (existing.hasBlockEntity()) {
-                                  return false;
-                              }
-
-                              if (!existing.getFluidState().isEmpty()) {
-                                  return false;
-                              }
-
-                              if (!existing.isAir() &&
-                                  !existing.is(Blocks.GRASS_BLOCK) &&
-                                  !existing.is(Blocks.DIRT) &&
-                                  !existing.is(Blocks.STONE) &&
-                                  !existing.is(Blocks.GRASS) &&
-                                  !existing.is(Blocks.TALL_GRASS) &&
-                                  !existing.is(Blocks.PODZOL) &&
-                                  !existing.is(Blocks.DANDELION) &&
-                                  !existing.is(Blocks.POPPY)) {
-
-                                  return false;
-                              }
-                          }
+                          heights[dx + radius][dz + radius] = y;
                       }
                   }
 
-                  for (int dx=-19;dx<=19;dx++) {
-                      for (int dz=-19;dz<=19;dz++) {
+                  for (int dx = -radius; dx <= radius; dx++) {
+                      for (int dz = -radius; dz <= radius; dz++) {
+                          int oldY = heights[dx + radius][dz + radius];
 
-                          for (int h=-4;h<0;h++) {
-
-                              put(
-                                  level,center,
-                                  dx,h,dz,Blocks.DIRT
-                              );
+                          for (int y = centerY + 1; y <= centerY + 17; y++) {
+                              put(level, centerX + dx, y, centerZ + dz,
+                                      Blocks.AIR.defaultBlockState());
                           }
 
-                          for (int h=1;h<=9;h++) {
-
-                              if (!level.isEmptyBlock(
-                                  center.offset(dx,h,dz)
-                              )) {
-                                  put(
-                                      level,center,
-                                      dx,h,dz,Blocks.AIR
-                                  );
+                          if (oldY < centerY) {
+                              for (int y = oldY + 1; y < centerY; y++) {
+                                  put(level, centerX + dx, y, centerZ + dz,
+                                          Blocks.DIRT.defaultBlockState());
                               }
                           }
 
-                          boolean road=
-                              Math.abs(dx)<=2 ||
-                              Math.abs(dz)<=2;
-
-                          put(
-                              level,center,dx,0,dz,
-                              road
-                                  ? Blocks.STONE_BRICKS
-                                  : Blocks.GRASS_BLOCK
-                          );
+                          put(level, centerX + dx, centerY, centerZ + dz,
+                                  Blocks.GRASS_BLOCK.defaultBlockState());
                       }
                   }
 
-                  house(level,center,-11,10,true);
-                  house(level,center,11,10,false);
-                  house(level,center,-11,-10,false);
-
-                  market(
-                      level,center,9,-8,
-                      Blocks.RED_WOOL
-                  );
-
-                  market(
-                      level,center,15,-8,
-                      Blocks.BLUE_WOOL
-                  );
-
-                  for (int i : new int[]{-16,-6,6,16}) {
-
-                      for (int h=1;h<=3;h++) {
-
-                          put(
-                              level,center,
-                              3,h,i,
-                              Blocks.DARK_OAK_FENCE
-                          );
-                      }
-
-                      put(
-                          level,center,
-                          3,4,i,Blocks.LANTERN
-                      );
+                  int floorY = centerY + 1;
+                  if (style == 0) {
+                      buildAkira(level, centerX, floorY, centerZ);
+                  } else if (style == 1) {
+                      buildAlteria(level, centerX, floorY, centerZ);
+                  } else {
+                      buildWorkshop(level, centerX, floorY, centerZ);
                   }
-
-                  tree(level,center,-17,0);
-                  tree(level,center,17,0);
-                  tree(level,center,0,16);
-                  tree(level,center,0,-16);
-                  tree(level,center,10,-15);
-                  tree(level,center,16,-15);
 
                   return true;
               }
+
+              private int findGroundY(LevelAccessor level, int x, int z) {
+                  int y = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) - 1;
+
+                  for (; y > level.getMinBuildHeight(); y--) {
+                      BlockState state = level.getBlockState(new BlockPos(x, y, z));
+
+                      if (!state.getFluidState().isEmpty()) {
+                          return FAILED;
+                      }
+
+                      if (state.isAir() || state.canBeReplaced()) {
+                          continue;
+                      }
+
+                      if (state.is(Blocks.GRASS_BLOCK)
+                              || state.is(Blocks.DIRT)
+                              || state.is(Blocks.COARSE_DIRT)
+                              || state.is(Blocks.PODZOL)
+                              || state.is(Blocks.ROOTED_DIRT)) {
+                          return y;
+                      }
+
+                      return FAILED;
+                  }
+
+                  return FAILED;
+              }
+
+              private void buildAkira(LevelAccessor level, int cx, int y, int cz) {
+                  for (int i = -10; i <= 10; i++) {
+                      if (i < -2 || i > 2) {
+                          put(level, cx + i, y, cz - 10, Blocks.OAK_FENCE.defaultBlockState());
+                      }
+
+                      put(level, cx + i, y, cz + 10, Blocks.OAK_FENCE.defaultBlockState());
+
+                      if (Math.abs(i) < 10) {
+                          put(level, cx - 10, y, cz + i, Blocks.OAK_FENCE.defaultBlockState());
+                          put(level, cx + 10, y, cz + i, Blocks.OAK_FENCE.defaultBlockState());
+                      }
+                  }
+
+                  for (int x = -1; x <= 1; x++) {
+                      for (int z = -10; z <= 10; z++) {
+                          put(level, cx + x, y, cz + z, Blocks.COBBLESTONE.defaultBlockState());
+                      }
+                  }
+
+                  for (int z = -1; z <= 1; z++) {
+                      for (int x = -9; x <= 9; x++) {
+                          put(level, cx + x, y, cz + z, Blocks.COBBLESTONE.defaultBlockState());
+                      }
+                  }
+
+                  buildPagoda(level, cx, y, cz);
+
+                  buildHouse(level, cx, y, cz, -9, -8, 5, 5,
+                          Blocks.SPRUCE_PLANKS.defaultBlockState(),
+                          Blocks.SPRUCE_LOG.defaultBlockState(),
+                          Blocks.DARK_OAK_PLANKS.defaultBlockState());
+
+                  buildHouse(level, cx, y, cz, 5, -8, 5, 5,
+                          Blocks.SPRUCE_PLANKS.defaultBlockState(),
+                          Blocks.SPRUCE_LOG.defaultBlockState(),
+                          Blocks.DARK_OAK_PLANKS.defaultBlockState());
+
+                  buildHouse(level, cx, y, cz, -9, 4, 5, 5,
+                          Blocks.SPRUCE_PLANKS.defaultBlockState(),
+                          Blocks.SPRUCE_LOG.defaultBlockState(),
+                          Blocks.DARK_OAK_PLANKS.defaultBlockState());
+
+                  buildHouse(level, cx, y, cz, 5, 4, 5, 5,
+                          Blocks.SPRUCE_PLANKS.defaultBlockState(),
+                          Blocks.SPRUCE_LOG.defaultBlockState(),
+                          Blocks.DARK_OAK_PLANKS.defaultBlockState());
+
+                  for (int h = 0; h <= 4; h++) {
+                      put(level, cx - 3, y + h, cz - 9,
+                              Blocks.RED_NETHER_BRICKS.defaultBlockState());
+                      put(level, cx + 3, y + h, cz - 9,
+                              Blocks.RED_NETHER_BRICKS.defaultBlockState());
+                  }
+
+                  for (int x = -4; x <= 4; x++) {
+                      put(level, cx + x, y + 4, cz - 9,
+                              Blocks.RED_NETHER_BRICKS.defaultBlockState());
+                      put(level, cx + x, y + 5, cz - 9,
+                              Blocks.RED_NETHER_BRICK_SLAB.defaultBlockState());
+                  }
+
+                  put(level, cx - 4, y + 3, cz - 9, Blocks.LANTERN.defaultBlockState());
+                  put(level, cx + 4, y + 3, cz - 9, Blocks.LANTERN.defaultBlockState());
+              }
+
+              private void buildPagoda(LevelAccessor level, int cx, int y, int cz) {
+                  fill(level, cx, cz, -4, 4, -4, 4, y,
+                          Blocks.STONE_BRICKS.defaultBlockState());
+
+                  for (int x : new int[]{-3, 3}) {
+                      for (int z : new int[]{-3, 3}) {
+                          for (int h = 1; h <= 10; h++) {
+                              put(level, cx + x, y + h, cz + z,
+                                      Blocks.DARK_OAK_LOG.defaultBlockState());
+                          }
+                      }
+                  }
+
+                  for (int tier = 0; tier < 3; tier++) {
+                      int r = 4 - tier;
+                      int roofY = y + 3 + tier * 3;
+                      fill(level, cx, cz, -r, r, -r, r, roofY,
+                              Blocks.DARK_OAK_PLANKS.defaultBlockState());
+                  }
+
+                  put(level, cx, y + 11, cz, Blocks.DARK_OAK_PLANKS.defaultBlockState());
+              }
+
+              private void buildAlteria(LevelAccessor level, int cx, int y, int cz) {
+                  BlockState stone = Blocks.STONE_BRICKS.defaultBlockState();
+
+                  for (int i = -14; i <= 14; i++) {
+                      for (int h = 0; h <= 3; h++) {
+                          if (!(i >= -3 && i <= 3)) {
+                              put(level, cx + i, y + h, cz + 14, stone);
+                          }
+                          put(level, cx + i, y + h, cz - 14, stone);
+                          put(level, cx - 14, y + h, cz + i, stone);
+                          put(level, cx + 14, y + h, cz + i, stone);
+                      }
+
+                      if (i % 2 == 0) {
+                          put(level, cx + i, y + 4, cz + 14, stone);
+                          put(level, cx + i, y + 4, cz - 14, stone);
+                          put(level, cx - 14, y + 4, cz + i, stone);
+                          put(level, cx + 14, y + 4, cz + i, stone);
+                      }
+                  }
+
+                  // Центральная дорога и рыночная площадь.
+                  fill(level, cx, cz, -1, 1, -13, 13, y,
+                          Blocks.COBBLESTONE.defaultBlockState());
+                  fill(level, cx, cz, -6, 6, 2, 8, y,
+                          Blocks.POLISHED_ANDESITE.defaultBlockState());
+
+                  // Главные ворота Альтерии.
+                  for (int h = 0; h <= 5; h++) {
+                      put(level, cx - 4, y + h, cz + 14, stone);
+                      put(level, cx + 4, y + h, cz + 14, stone);
+                  }
+                  for (int x = -4; x <= 4; x++) {
+                      put(level, cx + x, y + 5, cz + 14, stone);
+                  }
+
+                  buildTower(level, cx, y, cz, -12, -12);
+                  buildTower(level, cx, y, cz, 12, -12);
+                  buildTower(level, cx, y, cz, -12, 12);
+                  buildTower(level, cx, y, cz, 12, 12);
+
+                  buildKeep(level, cx, y, cz);
+
+                  buildHouse(level, cx, y, cz, -10, 0, 5, 5,
+                          Blocks.SPRUCE_PLANKS.defaultBlockState(),
+                          Blocks.OAK_LOG.defaultBlockState(),
+                          Blocks.BRICKS.defaultBlockState());
+
+                  buildHouse(level, cx, y, cz, 6, 0, 5, 5,
+                          Blocks.SPRUCE_PLANKS.defaultBlockState(),
+                          Blocks.OAK_LOG.defaultBlockState(),
+                          Blocks.BRICKS.defaultBlockState());
+
+                  buildHouse(level, cx, y, cz, -10, 7, 5, 5,
+                          Blocks.COBBLESTONE.defaultBlockState(),
+                          Blocks.OAK_LOG.defaultBlockState(),
+                          Blocks.BRICKS.defaultBlockState());
+
+                  buildHouse(level, cx, y, cz, 6, 7, 5, 5,
+                          Blocks.SPRUCE_PLANKS.defaultBlockState(),
+                          Blocks.OAK_LOG.defaultBlockState(),
+                          Blocks.BRICKS.defaultBlockState());
+
+                  buildHouse(level, cx, y, cz, -10, -6, 5, 5,
+                          Blocks.COBBLESTONE.defaultBlockState(),
+                          Blocks.OAK_LOG.defaultBlockState(),
+                          Blocks.BRICKS.defaultBlockState());
+
+                  // Кузница Альтерии.
+                  put(level, cx - 8, y + 1, cz - 4, Blocks.BLAST_FURNACE.defaultBlockState());
+                  put(level, cx - 9, y + 1, cz - 4, Blocks.ANVIL.defaultBlockState());
+                  put(level, cx - 7, y + 1, cz - 4, Blocks.SMITHING_TABLE.defaultBlockState());
+                  put(level, cx - 8, y + 1, cz - 3, Blocks.CAMPFIRE.defaultBlockState());
+
+                  buildMarketStall(level, cx, y, cz, -4, 4);
+                  buildMarketStall(level, cx, y, cz, 4, 4);
+                  buildMarketStall(level, cx, y, cz, -4, 8);
+                  buildMarketStall(level, cx, y, cz, 4, 8);
+              }
+
+              private void buildKeep(LevelAccessor level, int cx, int y, int cz) {
+                  fill(level, cx, cz, -6, 6, -11, -1, y,
+                          Blocks.COBBLESTONE.defaultBlockState());
+
+                  for (int h = 1; h <= 7; h++) {
+                      for (int x = -6; x <= 6; x++) {
+                          if (!(x >= -1 && x <= 1 && h <= 2)) {
+                              put(level, cx + x, y + h, cz - 1,
+                                      Blocks.STONE_BRICKS.defaultBlockState());
+                          }
+                          put(level, cx + x, y + h, cz - 11,
+                                  Blocks.STONE_BRICKS.defaultBlockState());
+                      }
+
+                      for (int z = -10; z <= -2; z++) {
+                          put(level, cx - 6, y + h, cz + z,
+                                  Blocks.STONE_BRICKS.defaultBlockState());
+                          put(level, cx + 6, y + h, cz + z,
+                                  Blocks.STONE_BRICKS.defaultBlockState());
+                      }
+                  }
+
+                  fill(level, cx, cz, -6, 6, -11, -1, y + 8,
+                          Blocks.BRICKS.defaultBlockState());
+
+                  buildTower(level, cx, y, cz, -5, -10);
+                  buildTower(level, cx, y, cz, 5, -10);
+              }
+
+              private void buildTower(LevelAccessor level, int cx, int y, int cz, int x, int z) {
+                  for (int h = 0; h <= 9; h++) {
+                      for (int dx = -2; dx <= 2; dx++) {
+                          for (int dz = -2; dz <= 2; dz++) {
+                              if (Math.abs(dx) == 2 || Math.abs(dz) == 2) {
+                                  put(level, cx + x + dx, y + h, cz + z + dz,
+                                          Blocks.STONE_BRICKS.defaultBlockState());
+                              }
+                          }
+                      }
+                  }
+
+                  fill(level, cx + x, cz + z, -2, 2, -2, 2, y + 10,
+                          Blocks.BRICKS.defaultBlockState());
+              }
+
+              private void buildMarketStall(LevelAccessor level, int cx, int y, int cz,
+                                            int x, int z) {
+                  for (int dx : new int[]{-2, 2}) {
+                      for (int dz : new int[]{-1, 1}) {
+                          put(level, cx + x + dx, y + 1, cz + z + dz,
+                                  Blocks.OAK_LOG.defaultBlockState());
+                          put(level, cx + x + dx, y + 2, cz + z + dz,
+                                  Blocks.OAK_LOG.defaultBlockState());
+                      }
+                  }
+
+                  for (int dx = -2; dx <= 2; dx++) {
+                      put(level, cx + x + dx, y + 3, cz + z - 1,
+                              dx % 2 == 0 ? Blocks.RED_WOOL.defaultBlockState()
+                                      : Blocks.WHITE_WOOL.defaultBlockState());
+                      put(level, cx + x + dx, y + 3, cz + z,
+                              dx % 2 == 0 ? Blocks.RED_WOOL.defaultBlockState()
+                                      : Blocks.WHITE_WOOL.defaultBlockState());
+                      put(level, cx + x + dx, y + 3, cz + z + 1,
+                              dx % 2 == 0 ? Blocks.RED_WOOL.defaultBlockState()
+                                      : Blocks.WHITE_WOOL.defaultBlockState());
+                      put(level, cx + x + dx, y + 1, cz + z,
+                              Blocks.OAK_PLANKS.defaultBlockState());
+                  }
+              }
+
+              private void buildWorkshop(LevelAccessor level, int cx, int y, int cz) {
+                  fill(level, cx, cz, -4, 4, -4, 4, y,
+                          Blocks.COBBLESTONE.defaultBlockState());
+
+                  for (int h = 1; h <= 3; h++) {
+                      for (int x = -4; x <= 4; x++) {
+                          if (!(x == 0 && h <= 2)) {
+                              put(level, cx + x, y + h, cz + 4,
+                                      Blocks.SPRUCE_PLANKS.defaultBlockState());
+                          }
+                          put(level, cx + x, y + h, cz - 4,
+                                  Blocks.SPRUCE_PLANKS.defaultBlockState());
+                      }
+
+                      for (int z = -3; z <= 3; z++) {
+                          put(level, cx - 4, y + h, cz + z,
+                                  Blocks.SPRUCE_PLANKS.defaultBlockState());
+                          put(level, cx + 4, y + h, cz + z,
+                                  Blocks.SPRUCE_PLANKS.defaultBlockState());
+                      }
+                  }
+
+                  for (int x : new int[]{-4, 4}) {
+                      for (int z : new int[]{-4, 4}) {
+                          put(level, cx + x, y + 1, cz + z, Blocks.OAK_LOG.defaultBlockState());
+                          put(level, cx + x, y + 2, cz + z, Blocks.OAK_LOG.defaultBlockState());
+                          put(level, cx + x, y + 3, cz + z, Blocks.OAK_LOG.defaultBlockState());
+                      }
+                  }
+
+                  fill(level, cx, cz, -4, 4, -4, 4, y + 4,
+                          Blocks.SPRUCE_PLANKS.defaultBlockState());
+
+                  for (int h = 5; h <= 7; h++) {
+                      put(level, cx + 3, y + h, cz - 2, Blocks.COBBLESTONE.defaultBlockState());
+                  }
+
+                  put(level, cx - 2, y + 1, cz, Blocks.BLAST_FURNACE.defaultBlockState());
+                  put(level, cx, y + 1, cz, Blocks.ANVIL.defaultBlockState());
+                  put(level, cx + 2, y + 1, cz, Blocks.SMITHING_TABLE.defaultBlockState());
+              }
+
+              private void buildHouse(LevelAccessor level, int cx, int y, int cz,
+                                      int x, int z, int width, int depth,
+                                      BlockState floor, BlockState wall, BlockState roof) {
+                  fill(level, cx, cz, x, x + width - 1, z, z + depth - 1, y, floor);
+
+                  int doorX = x + width / 2;
+                  int frontZ = z + depth - 1;
+
+                  for (int h = 1; h <= 3; h++) {
+                      for (int dx = 0; dx < width; dx++) {
+                          int localX = x + dx;
+
+                          if (!(localX == doorX && h <= 2)) {
+                              put(level, cx + localX, y + h, cz + z, wall);
+                              put(level, cx + localX, y + h, cz + frontZ, wall);
+                          }
+                      }
+
+                      for (int dz = 1; dz < depth - 1; dz++) {
+                          put(level, cx + x, y + h, cz + z + dz, wall);
+                          put(level, cx + x + width - 1, y + h, cz + z + dz, wall);
+                      }
+                  }
+
+                  for (int dx = 0; dx < width; dx++) {
+                      put(level, cx + x + dx, y + 4, cz + z,
+                              Blocks.SPRUCE_PLANKS.defaultBlockState());
+                      put(level, cx + x + dx, y + 4, cz + frontZ,
+                              Blocks.SPRUCE_PLANKS.defaultBlockState());
+                  }
+
+                  for (int dz = 1; dz < depth - 1; dz++) {
+                      put(level, cx + x, y + 4, cz + z + dz,
+                              Blocks.SPRUCE_PLANKS.defaultBlockState());
+                      put(level, cx + x + width - 1, y + 4, cz + z + dz,
+                              Blocks.SPRUCE_PLANKS.defaultBlockState());
+                  }
+
+                  fill(level, cx, cz, x + 1, x + width - 2,
+                          z + 1, z + depth - 2, y + 5, roof);
+              }
+
+              private void fill(LevelAccessor level, int cx, int cz,
+                                int minX, int maxX, int minZ, int maxZ,
+                                int y, BlockState state) {
+                  for (int x = minX; x <= maxX; x++) {
+                      for (int z = minZ; z <= maxZ; z++) {
+                          put(level, cx + x, y, cz + z, state);
+                      }
+                  }
+              }
+
+              private void put(LevelAccessor level, int x, int y, int z, BlockState state) {
+                  level.setBlock(new BlockPos(x, y, z), state, 2);
+              }
           }
           EOF
 
-      - name: Create distinct armor designs and workstation assets
-        run: |
-          cd project
-
-          cat > expansion.py <<'PY'
-          from pathlib import Path
-          from PIL import Image, ImageDraw
-          import json
-          import random
-          import math
-
-          ROOT=Path("src/main/resources")
-          ASSETS=ROOT/"assets/legendforge"
-          DATA=ROOT/"data/legendforge"
-
-          TEX=ASSETS/"textures"
-
-          def js(path,data):
-
-              path.parent.mkdir(
-                  parents=True,exist_ok=True
-              )
-
-              path.write_text(
-                  json.dumps(
-                      data,
-                      indent=2,
-                      ensure_ascii=False
-                  ),
-                  encoding="utf-8"
-              )
-
-          def read(path):
-
-              return json.loads(
-                  path.read_text(encoding="utf-8")
-              )
-
-          def rgb(value):
-
-              value=value.lstrip("#")
-
-              return tuple(
-                  int(value[i:i+2],16)
-                  for i in (0,2,4)
-              )
-
-          def shade(color,factor):
-
-              return tuple(
-                  min(255,max(0,round(x*factor)))
-                  for x in color
-              )
-
-          def texture(name,base,kind):
-
-              image=Image.new("RGBA",(16,16))
-
-              draw=ImageDraw.Draw(image)
-
-              r=random.Random(name)
-              color=rgb(base)
-
-              for y in range(16):
-                  for x in range(16):
-
-                      draw.point(
-                          (x,y),
-                          fill=shade(
-                              color,
-                              r.choice([
-                                  0.88,0.94,1,1,1.06,1.12
-                              ])
-                          )
-                      )
-
-              if kind=="metal":
-
-                  draw.line(
-                      [(0,0),(15,0)],
-                      fill=shade(color,1.45)
-                  )
-
-                  draw.line(
-                      [(0,0),(0,15)],
-                      fill=shade(color,1.25)
-                  )
-
-                  draw.line(
-                      [(0,15),(15,15)],
-                      fill=shade(color,0.45)
-                  )
-
-                  draw.line(
-                      [(15,0),(15,15)],
-                      fill=shade(color,0.55)
-                  )
-
-                  for x,y in [
-                      (2,2),(13,2),(2,13),(13,13)
-                  ]:
-
-                      draw.rectangle(
-                          (x-1,y-1,x,y),
-                          fill=shade(color,0.45)
-                      )
-
-                      draw.point(
-                          (x-1,y-1),
-                          fill=shade(color,1.65)
-                      )
-
-              if kind=="wood":
-
-                  for x in [2,5,9,13]:
-
-                      draw.line(
-                          [(x,0),(x,15)],
-                          fill=shade(color,0.67)
-                      )
-
-                      draw.line(
-                          [(x+1,0),(x+1,15)],
-                          fill=shade(color,1.25)
-                      )
-
-                  draw.ellipse(
-                      (5,5,9,10),
-                      outline=shade(color,0.6)
-                  )
-
-              if kind=="brick":
-
-                  for y in range(0,16,4):
-
-                      draw.line(
-                          [(0,y),(15,y)],
-                          fill=shade(color,0.48)
-                      )
-
-                      for x in range(
-                          4 if y%8 else 0,
-                          16,8
-                      ):
-
-                          draw.line(
-                              [(x,y),(x,y+3)],
-                              fill=shade(color,0.53)
-                          )
-
-                          draw.line(
-                              [(x+1,y+1),(min(15,x+6),y+1)],
-                              fill=shade(color,1.18)
-                          )
-
-              if kind=="coal":
-
-                  for i in range(28):
-
-                      x=r.randrange(16)
-                      y=r.randrange(16)
-
-                      draw.rectangle(
-                          (x,y,x+r.randrange(1,4),
-                           y+r.randrange(1,3)),
-                          fill=shade(
-                              color,
-                              r.choice([0.4,0.7,1.4])
-                          )
-                      )
-
-              if kind=="hot":
-
-                  for i in range(44):
-
-                      x=r.randrange(16)
-                      y=r.randrange(16)
-
-                      draw.rectangle(
-                          (x,y,x+r.randrange(1,3),
-                           y+r.randrange(1,3)),
-                          fill=rgb(r.choice([
-                              "ffbb3e",
-                              "ffdc70",
-                              "fc6d17",
-                              "b82b10",
-                              "502419"
-                          ]))
-                      )
-
-              path=TEX/"block"/(name+".png")
-
-              path.parent.mkdir(
-                  parents=True,exist_ok=True
-              )
-
-              image.save(path)
-
-          for name,color,kind in [
-              ("forge_brick","9c5942","brick"),
-              ("forge_steel","737982","metal"),
-              ("forge_dark_steel","424650","metal"),
-              ("forge_polished","aab4be","metal"),
-              ("forge_oak","895d36","wood"),
-              ("forge_dark_oak","573925","wood"),
-              ("forge_coal","302a2c","coal"),
-              ("forge_hot_coal","d24c16","hot"),
-              ("forge_stone","74716d","brick"),
-              ("forge_gold","d69a31","metal"),
-              ("forge_sign","be9054","wood")
-          ]:
-
-              texture(name,color,kind)
-
-          DESIGNS={
-              "tin":(
-                  "Новобранец",
-                  "a7b4b8","69482c","d1d2bc","leather"
-              ),
-              "copper":(
-                  "Древний страж",
-                  "c7734b","367f70","f6b575","copper"
-              ),
-              "bronze":(
-                  "Легионер",
-                  "b88340","782d26","eac26b","roman"
-              ),
-              "iron":(
-                  "Странствующий рыцарь",
-                  "b7bdc2","535960","e1e5e8","knight"
-              ),
-              "silver":(
-                  "Святой рыцарь",
-                  "d9e5ef","d6ae50","85d5ff","holy"
-              ),
-              "lead":(
-                  "Несокрушимый",
-                  "525f78","282e3e","929db2","heavy"
-              ),
-              "steel":(
-                  "Королевский страж",
-                  "8e9ba7","253b65","d8bb6e","royal"
-              ),
-              "cobalt":(
-                  "Северный воин",
-                  "2a58b2","b1d2e8","e4f7ff","north"
-              ),
-              "titanium":(
-                  "Крепость",
-                  "c4c9cd","343944","76a6b5","fortress"
-              ),
-              "mithril":(
-                  "Страж вечного леса",
-                  "38bdb0","e3c45c","a1ffee","leaf"
-              ),
-              "adamantite":(
-                  "Тёмный рыцарь",
-                  "6937a1","261d36","cb78ff","rune"
-              ),
-              "orichalcum":(
-                  "Солнечный хранитель",
-                  "da742b","994026","ffe370","sun"
-              ),
-              "infernite":(
-                  "Повелитель пламени",
-                  "352c33","8d221b","ff8d25","fire"
-              ),
-              "dragon_metal":(
-                  "Сердце дракона",
-                  "8f1e32","291c27","e9a63d","dragon"
-              ),
-              "aetherite":(
-                  "Небесный посланник",
-                  "b89bdf","ece7ff","ffbddf","wing"
-              ),
-              "star_metal":(
-                  "Хранитель небосвода",
-                  "25345f","634092","9ddfff","stars"
-              )
+          # Настраиваемые кузнечные станции и генерация городов.
+          cat > src/main/resources/data/legendforge/worldgen/configured_feature/akira.json <<'EOF'
+          {
+            "type": "legendforge:akira_feature",
+            "config": {}
           }
+          EOF
 
-          ru=read(ASSETS/"lang/ru_ru.json")
-          en=read(ASSETS/"lang/en_us.json")
-
-          armor_names={
-              "helmet":"Шлем",
-              "chestplate":"Нагрудник",
-              "leggings":"Поножи",
-              "boots":"Сапоги",
-              "shield":"Щит"
+          cat > src/main/resources/data/legendforge/worldgen/placed_feature/akira.json <<'EOF'
+          {
+            "feature": "legendforge:akira",
+            "placement": [
+              {
+                "type": "minecraft:rarity_filter",
+                "chance": 50
+              },
+              {
+                "type": "minecraft:in_square"
+              },
+              {
+                "type": "minecraft:heightmap",
+                "heightmap": "WORLD_SURFACE_WG"
+              }
+            ]
           }
-
-          preview=Image.new(
-              "RGBA",(16*5,16*16),
-              (75,75,75,255)
-          )
-
-          for index,(material,design) in enumerate(
-              DESIGNS.items()
-          ):
-
-              title,base,secondary,accent,style=design
-
-              b=rgb(base)
-              s=rgb(secondary)
-              a=rgb(accent)
-
-              dark=shade(b,0.42)
-              light=shade(b,1.35)
-
-              for n,part in enumerate(armor_names):
-
-                  name=material+"_"+part
-
-                  path=TEX/"item"/(name+".png")
-
-                  image=Image.open(path).convert("RGBA")
-
-                  original=image.copy()
-
-                  for y in range(16):
-                      for x in range(16):
-
-                          pixel=original.getpixel((x,y))
-
-                          if pixel[3]==0:
-                              continue
-
-                          brightness=sum(pixel[:3])/765
-
-                          image.putpixel(
-                              (x,y),
-                              shade(b,0.45+brightness)
-                              +(255,)
-                          )
-
-                  draw=ImageDraw.Draw(image)
-
-                  def dot(x,y,color):
-
-                      if not (0<=x<16 and 0<=y<16):
-                          return
-
-                      if image.getpixel((x,y))[3]:
-
-                          draw.point((x,y),fill=color)
-
-                  for y in range(16):
-                      for x in range(16):
-
-                          if not image.getpixel((x,y))[3]:
-                              continue
-
-                          if style=="leather":
-
-                              if x in [4,11] or y==11:
-                                  dot(x,y,s)
-
-                          elif style=="copper":
-
-                              if (x*7+y*11)%13<3:
-                                  dot(x,y,s)
-
-                          elif style=="roman":
-
-                              if y in [5,10,13]:
-                                  dot(x,y,s)
-
-                          elif style=="knight":
-
-                              if x in [7,8]:
-                                  dot(x,y,light)
-
-                          elif style=="holy":
-
-                              if x==7 or y==7:
-                                  dot(x,y,s)
-
-                          elif style=="heavy":
-
-                              if y%4==0:
-                                  dot(x,y,dark)
-
-                          elif style=="royal":
-
-                              if 6<=x<=9:
-                                  dot(x,y,s)
-
-                          elif style=="north":
-
-                              if abs(x-8)==abs(y-7):
-                                  dot(x,y,a)
-
-                          elif style=="fortress":
-
-                              if x in [4,5,10,11]:
-                                  dot(x,y,s)
-
-                          elif style=="leaf":
-
-                              if (x+y)%6==0:
-                                  dot(x,y,s)
-
-                          elif style=="rune":
-
-                              if (x*3+y*5)%17<2:
-                                  dot(x,y,a)
-
-                          elif style=="sun":
-
-                              if abs(x-8)+abs(y-8)==4:
-                                  dot(x,y,a)
-
-                          elif style=="fire":
-
-                              if x==(y*3)%8+3:
-                                  dot(x,y,a)
-                              elif (x+y)%7==0:
-                                  dot(x,y,s)
-
-                          elif style=="dragon":
-
-                              if (x+(y//2)*2)%5==0:
-                                  dot(x,y,s)
-                              elif y%4==0:
-                                  dot(x,y,light)
-
-                          elif style=="wing":
-
-                              if abs(x-8)+y in [10,13]:
-                                  dot(x,y,s)
-
-                          elif style=="stars":
-
-                              if (x*13+y*7)%23==0:
-                                  dot(x,y,a)
-                              elif y in [5,12]:
-                                  dot(x,y,s)
-
-                  if part=="helmet":
-
-                      for x in range(3,13):
-                          dot(x,5,s)
-
-                      if style in {
-                          "holy","rune","sun",
-                          "leaf","stars","wing"
-                      }:
-
-                          dot(7,3,a)
-                          dot(8,3,a)
-                          dot(7,4,a)
-
-                  if part=="chestplate":
-
-                      if style in {
-                          "leaf","sun","holy",
-                          "stars","rune","wing"
-                      }:
-
-                          for x,y in [
-                              (7,7),(8,7),(7,8),
-                              (8,8),(7,9),(8,9)
-                          ]:
-                              dot(x,y,a)
-
-                  if part=="shield":
-
-                      for y in range(4,12):
-                          dot(7,y,a)
-                          dot(8,y,s)
-
-                  image.save(path)
-
-                  preview.alpha_composite(
-                      image,(n*16,index*16)
-                  )
-
-                  ru["item.legendforge."+name]=(
-                      armor_names[part]+" «"+title+"»"
-                  )
-
-              for layer in [1,2]:
-
-                  path=(
-                      TEX/"models/armor"/
-                      f"{material}_layer_{layer}.png"
-                  )
-
-                  image=Image.open(path).convert("RGBA")
-                  original=image.copy()
-
-                  for y in range(32):
-                      for x in range(64):
-
-                          pixel=original.getpixel((x,y))
-
-                          if not pixel[3]:
-                              continue
-
-                          brightness=sum(pixel[:3])/765
-
-                          image.putpixel(
-                              (x,y),
-                              shade(b,0.44+brightness)
-                              +(255,)
-                          )
-
-                  draw=ImageDraw.Draw(image)
-
-                  def p(x,y,color):
-
-                      if not (0<=x<64 and 0<=y<32):
-                          return
-
-                      if original.getpixel((x,y))[3]:
-
-                          draw.point(
-                              (x,y),fill=color
-                          )
-
-                  def line(x1,y1,x2,y2,color):
-
-                      steps=max(
-                          abs(x2-x1),abs(y2-y1),1
-                      )
-
-                      for i in range(steps+1):
-
-                          x=round(
-                              x1+(x2-x1)*i/steps
-                          )
-
-                          y=round(
-                              y1+(y2-y1)*i/steps
-                          )
-
-                          p(x,y,color)
-
-                  def band(x,y,w,color):
-
-                      for i in range(w):
-                          p(x+i,y,color)
-
-                  randomizer=random.Random(
-                      material+str(layer)
-                  )
-
-                  if layer==1:
-
-                      band(8,9,8,s)
-                      band(0,14,8,dark)
-                      band(16,14,16,dark)
-
-                      if style in {
-                          "heavy","fortress","dragon",
-                          "rune","knight"
-                      }:
-
-                          draw.rectangle(
-                              (8,12,15,15),
-                              fill=dark
-                          )
-
-                          draw.rectangle(
-                              (9,12,14,14),
-                              fill=b
-                          )
-
-                          for x in [10,12,14]:
-
-                              draw.line(
-                                  [(x,12),(x,14)],
-                                  fill=dark
-                              )
-
-                      if style=="leather":
-
-                          line(20,20,27,29,s)
-                          line(21,20,27,27,s)
-
-                          band(16,29,24,s)
-
-                          band(40,24,16,s)
-                          band(40,29,16,s)
-
-                      elif style=="copper":
-
-                          for _ in range(70):
-
-                              x=randomizer.randrange(56)
-                              y=randomizer.randrange(32)
-
-                              p(x,y,s)
-
-                          band(16,28,24,s)
-
-                      elif style=="roman":
-
-                          band(8,8,8,a)
-                          band(16,24,24,s)
-                          band(16,27,24,s)
-                          band(16,30,24,s)
-
-                          for x in [20,22,24,26]:
-                              p(x,25,a)
-
-                      elif style=="knight":
-
-                          line(23,20,23,29,light)
-                          line(24,20,24,29,dark)
-
-                          band(40,24,16,dark)
-                          band(16,29,24,s)
-
-                      elif style=="holy":
-
-                          line(23,20,23,29,s)
-                          line(24,20,24,29,s)
-
-                          band(20,23,8,s)
-
-                          p(23,23,a)
-                          p(24,23,a)
-
-                          band(40,21,16,s)
-                          band(0,26,16,s)
-
-                      elif style=="heavy":
-
-                          for y in [22,25,28]:
-
-                              band(16,y,24,dark)
-                              band(16,y+1,24,light)
-
-                          for y in [22,26,29]:
-                              band(40,y,16,s)
-
-                      elif style=="royal":
-
-                          for x in [22,23,24,25]:
-                              line(x,21,x,30,s)
-
-                          band(16,29,24,a)
-
-                          for x in [21,26]:
-                              line(x,21,x,28,a)
-
-                      elif style=="north":
-
-                          line(20,20,27,28,a)
-                          line(27,20,20,28,a)
-
-                          band(40,20,16,s)
-                          band(40,21,16,s)
-
-                      elif style=="fortress":
-
-                          for x in [20,21,26,27]:
-                              line(x,20,x,29,s)
-
-                          for y in [22,26,30]:
-
-                              band(16,y,24,dark)
-
-                              for x in [21,26,33,38]:
-                                  p(x,y,a)
-
-                      elif style=="leaf":
-
-                          line(23,21,23,29,s)
-
-                          for y in [23,26,29]:
-
-                              line(23,y,20,y-2,s)
-                              line(24,y,27,y-2,s)
-
-                              p(21,y-1,a)
-                              p(26,y-1,a)
-
-                          band(40,22,16,s)
-
-                          line(8,8,11,10,s)
-                          line(15,8,12,10,s)
-
-                      elif style=="rune":
-
-                          line(20,22,23,25,a)
-                          line(23,25,27,21,a)
-                          line(23,25,23,29,a)
-
-                          band(40,23,16,s)
-
-                          for x in [9,11,13,15]:
-                              p(x,9,a)
-
-                      elif style=="sun":
-
-                          for x in range(20,28):
-                              for y in range(21,29):
-
-                                  dist=abs(x-23)+abs(y-25)
-
-                                  if dist in [2,3]:
-                                      p(x,y,a)
-
-                          p(23,25,a)
-
-                          band(0,26,16,s)
-                          band(40,22,16,a)
-
-                      elif style=="fire":
-
-                          for start in [
-                              3,10,18,22,27,34,44,51
-                          ]:
-
-                              x=start
-
-                              for y in range(32):
-
-                                  if randomizer.random()<0.45:
-
-                                      x+=randomizer.choice(
-                                          [-1,0,1]
-                                      )
-
-                                  p(x,y,a)
-                                  p(x+1,y,s)
-
-                      elif style=="dragon":
-
-                          for y in range(20,31,3):
-
-                              for x in range(
-                                  16+(y%2)*2,40,4
-                              ):
-
-                                  line(x,y,x+2,y+2,s)
-                                  line(x+2,y+2,x+4,y,s)
-
-                          band(40,24,16,a)
-                          band(16,29,24,a)
-
-                          for x in [9,11,13,15]:
-                              p(x,13,a)
-
-                      elif style=="wing":
-
-                          for y in [21,23,25]:
-
-                              line(23,y+3,20,y,s)
-                              line(24,y+3,27,y,s)
-
-                          for x in [40,44,48,52]:
-
-                              line(x,20,x+3,23,a)
-
-                      elif style=="stars":
-
-                          points=[
-                              (20,23),(22,25),(24,22),
-                              (26,24),(27,28)
-                          ]
-
-                          for i in range(len(points)-1):
-
-                              line(
-                                  *points[i],
-                                  *points[i+1],
-                                  s
-                              )
-
-                          for x,y in points:
-                              p(x,y,a)
-
-                          for _ in range(70):
-
-                              x=randomizer.randrange(56)
-                              y=randomizer.randrange(32)
-
-                              p(x,y,a)
-
-                      band(0,30,16,dark)
-
-                  else:
-
-                      band(16,27,24,s)
-                      band(16,28,24,dark)
-
-                      for x in [22,23,24,25]:
-                          p(x,27,a)
-
-                      if style in {
-                          "heavy","dragon",
-                          "fortress","roman"
-                      }:
-
-                          for y in [21,24,27,30]:
-
-                              band(0,y,16,dark)
-                              band(0,y+1,16,light)
-
-                      elif style in {
-                          "leaf","wing","rune","fire"
-                      }:
-
-                          for x in [4,8,12]:
-
-                              line(x,21,x+3,26,s)
-                              line(x+3,26,x,30,a)
-
-                      elif style=="stars":
-
-                          for _ in range(24):
-
-                              p(
-                                  randomizer.randrange(16),
-                                  randomizer.randrange(20,32),
-                                  a
-                              )
-
-                      else:
-
-                          band(0,24,16,s)
-                          band(0,28,16,s)
-
-                      for x in [5,6]:
-
-                          p(x,25,a)
-                          p(x,26,light)
-
-                  image.save(path)
-
-          preview_dir=Path("texture_preview")
-
-          preview_dir.mkdir(exist_ok=True)
-
-          preview.resize(
-              (preview.width*6,preview.height*6),
-              Image.Resampling.NEAREST
-          ).save(
-              preview_dir/"New_armor_060.png"
-          )
-
-          def element(start,end,texture):
-
-              return {
-                  "from":start,
-                  "to":end,
-                  "faces":{
-                      face:{
-                          "texture":"#"+texture
-                      }
-                      for face in [
-                          "north","south","east","west",
-                          "up","down"
-                      ]
-                  }
-              }
-
-          def machine_model(name,elements,textures):
-
-              model={
-                  "parent":"minecraft:block/block",
-                  "textures":{
-                      key:"legendforge:block/"+value
-                      for key,value in textures.items()
-                  },
-                  "elements":elements
-              }
-
-              js(
-                  ASSETS/"models/block"/(name+".json"),
-                  model
-              )
-
-          def workstation(name,base,active=None):
-
-              variants={}
-
-              for direction,angle in [
-                  ("north",0),
-                  ("east",90),
-                  ("south",180),
-                  ("west",270)
-              ]:
-
-                  for lit in [False,True]:
-
-                      model=(
-                          active
-                          if lit and active
-                          else base
-                      )
-
-                      variants[
-                          "facing="+direction+
-                          ",lit="+str(lit).lower()
-                      ]={
-                          "model":"legendforge:block/"+model,
-                          "y":angle
-                      }
-
-              js(
-                  ASSETS/"blockstates"/(name+".json"),
-                  {"variants":variants}
-              )
-
-              js(
-                  ASSETS/"models/item"/(name+".json"),
-                  {
-                      "parent":"legendforge:block/"+base
-                  }
-              )
-
-          anvil=[
-              element([2,0,2],[14,7,14],"wood"),
-              element([1.8,1,1.8],[14.2,2,14.2],"band"),
-              element([1.8,5,1.8],[14.2,6,14.2],"band"),
-              element([3,7,3],[13,8,13],"steel"),
-              element([4,8,4],[12,9,12],"dark"),
-              element([5,9,5],[11,13,11],"steel"),
-              element([4,12,4],[12,14,12],"dark"),
-              element([2,13,4],[15,16,12],"polished"),
-              element([0,14,5],[3,16,11],"steel"),
-              element([0,15,6],[2,16,10],"polished"),
-              element([5,9,4.8],[6,12,5.1],"dark"),
-              element([10,9,4.8],[11,12,5.1],"dark")
-          ]
-
-          machine_model(
-              "master_anvil",
-              anvil,
-              {
-                  "particle":"forge_steel",
-                  "wood":"forge_oak",
-                  "band":"forge_dark_steel",
-                  "steel":"forge_steel",
-                  "dark":"forge_dark_steel",
-                  "polished":"forge_polished"
-              }
-          )
-
-          workstation(
-              "master_anvil","master_anvil"
-          )
-
-          forge=[
-              element([0,0,0],[16,3,16],"stone"),
-              element([0,3,0],[3,14,16],"brick"),
-              element([13,3,0],[16,14,16],"brick"),
-              element([3,3,13],[13,14,16],"brick"),
-              element([3,3,1],[13,5,13],"dark"),
-              element([3,5,1],[13,6,13],"coal"),
-              element([0,13,0],[16,16,16],"brick"),
-              element([0,11,0],[16,13,2],"steel"),
-              element([1,2,0],[15,3,1],"steel"),
-              element([1,3,0],[2,12,1],"dark"),
-              element([14,3,0],[15,12,1],"dark"),
-              element([3,4,0],[13,5,1],"steel"),
-              element([4,3,0],[5,6,1],"dark"),
-              element([7,3,0],[8,6,1],"dark"),
-              element([10,3,0],[11,6,1],"dark")
-          ]
-
-          for active in [False,True]:
-
-              name=(
-                  "smithing_forge_active"
-                  if active
-                  else "smithing_forge"
-              )
-
-              machine_model(
-                  name,forge,
-                  {
-                      "particle":"forge_brick",
-                      "stone":"forge_stone",
-                      "brick":"forge_brick",
-                      "steel":"forge_steel",
-                      "dark":"forge_dark_steel",
-                      "coal":(
-                          "forge_hot_coal"
-                          if active
-                          else "forge_coal"
-                      )
-                  }
-              )
-
-          workstation(
-              "smithing_forge",
-              "smithing_forge",
-              "smithing_forge_active"
-          )
-
-          crucible=[
-              element([1,0,1],[15,3,15],"stone"),
-              element([2,3,2],[14,4,14],"coal"),
-              element([1,3,1],[3,9,3],"dark"),
-              element([13,3,1],[15,9,3],"dark"),
-              element([1,3,13],[3,9,15],"dark"),
-              element([13,3,13],[15,9,15],"dark"),
-              element([3,6,3],[13,8,13],"steel"),
-              element([2,8,2],[4,14,14],"steel"),
-              element([12,8,2],[14,14,14],"steel"),
-              element([4,8,2],[12,14,4],"steel"),
-              element([4,8,12],[12,14,14],"steel"),
-              element([1,14,1],[3,16,15],"dark"),
-              element([13,14,1],[15,16,15],"dark"),
-              element([3,14,1],[13,16,3],"dark"),
-              element([3,14,13],[13,16,15],"dark"),
-              element([4,8,4],[12,9,12],"inside"),
-              element([2,10,1.8],[14,11,2.2],"band"),
-              element([2,10,13.8],[14,11,14.2],"band"),
-              element([1.8,10,2],[2.2,11,14],"band"),
-              element([13.8,10,2],[14.2,11,14],"band")
-          ]
-
-          for active in [False,True]:
-
-              machine_model(
-                  "alloy_crucible_active"
-                  if active else "alloy_crucible",
-                  crucible,
-                  {
-                      "particle":"forge_steel",
-                      "stone":"forge_stone",
-                      "steel":"forge_steel",
-                      "dark":"forge_dark_steel",
-                      "inside":"forge_coal",
-                      "band":"forge_polished",
-                      "coal":(
-                          "forge_hot_coal"
-                          if active
-                          else "forge_coal"
-                      )
-                  }
-              )
-
-          workstation(
-              "alloy_crucible",
-              "alloy_crucible",
-              "alloy_crucible_active"
-          )
-
-          machine_model(
-              "workshop_deed",
-              [
-                  element([6,0,6],[10,9,10],"wood"),
-                  element([1,8,6],[15,16,10],"sign"),
-                  element([1,8,5.8],[15,9,6],"gold"),
-                  element([1,15,5.8],[15,16,6],"gold")
-              ],
-              {
-                  "particle":"forge_oak",
-                  "wood":"forge_dark_oak",
-                  "sign":"forge_sign",
-                  "gold":"forge_gold"
-              }
-          )
-
-          workstation(
-              "workshop_deed","workshop_deed"
-          )
-
-          ru["block.legendforge.workshop_deed"]=(
-              "Документы на кузницу Акиры"
-          )
-
-          en["block.legendforge.workshop_deed"]=(
-              "Akira Workshop Deed"
-          )
-
-          def item_model(key):
-
-              js(
-                  ASSETS/"models/item"/(key+".json"),
-                  {
-                      "parent":"minecraft:item/handheld",
-                      "textures":{
-                          "layer0":"legendforge:item/"+key
-                      }
-                  }
-              )
-
-          def recipe(key,pattern,keys):
-
-              js(
-                  DATA/"recipes"/(key+".json"),
-                  {
-                      "type":"minecraft:crafting_shaped",
-                      "pattern":pattern,
-                      "key":{
-                          k:{"item":v}
-                          for k,v in keys.items()
-                      },
-                      "result":{
-                          "item":"legendforge:"+key,
-                          "count":1
-                      }
-                  }
-              )
-
-          image=Image.new(
-              "RGBA",(16,16),(0,0,0,0)
-          )
-
-          d=ImageDraw.Draw(image)
-
-          for a,b in [
-              ((2,14),(11,5)),
-              ((13,14),(5,5))
-          ]:
-
-              d.line(
-                  [a,b],
-                  fill=rgb("292d35"),width=3
-              )
-
-              d.line(
-                  [a,b],
-                  fill=rgb("919dab"),width=1
-              )
-
-          d.line(
-              [(5,5),(4,2),(6,1)],
-              fill=rgb("b5c0ca"),width=2
-          )
-
-          d.line(
-              [(11,5),(12,2),(10,1)],
-              fill=rgb("b5c0ca"),width=2
-          )
-
-          d.rectangle(
-              (7,7,9,9),
-              fill=rgb("584122")
-          )
-
-          d.point(
-              (8,8),
-              fill=rgb("e8bc64")
-          )
-
-          image.save(
-              TEX/"item/smithing_tongs.png"
-          )
-
-          item_model("smithing_tongs")
-
-          recipe(
-              "smithing_tongs",
-              ["I I"," I ","I I"],
-              {"I":"minecraft:iron_ingot"}
-          )
-
-          ru["item.legendforge.smithing_tongs"]=(
-              "Кузнечные клещи"
-          )
-
-          en["item.legendforge.smithing_tongs"]=(
-              "Smithing Tongs"
-          )
-
-          hammers={
-              "bronze":"Бронзовый",
-              "steel":"Стальной",
-              "cobalt":"Кобальтовый",
-              "titanium":"Титановый",
-              "mithril":"Мифриловый",
-              "adamantite":"Адамантитовый",
-              "dragon_metal":"Драконий",
-              "star_metal":"Звёздный"
+          EOF
+
+          cat > src/main/resources/data/legendforge/worldgen/configured_feature/alteria.json <<'EOF'
+          {
+            "type": "legendforge:alteria_feature",
+            "config": {}
           }
+          EOF
 
-          for material,title in hammers.items():
+          cat > src/main/resources/data/legendforge/worldgen/placed_feature/alteria.json <<'EOF'
+          {
+            "feature": "legendforge:alteria",
+            "placement": [
+              {
+                "type": "minecraft:rarity_filter",
+                "chance": 80
+              },
+              {
+                "type": "minecraft:in_square"
+              },
+              {
+                "type": "minecraft:heightmap",
+                "heightmap": "WORLD_SURFACE_WG"
+              }
+            ]
+          }
+          EOF
 
-              key=material+"_smithing_hammer"
+          cat > src/main/resources/data/legendforge/worldgen/configured_feature/forge_workshop.json <<'EOF'
+          {
+            "type": "legendforge:workshop_feature",
+            "config": {}
+          }
+          EOF
 
-              base=rgb(DESIGNS[material][1])
-              trim=rgb(DESIGNS[material][3])
+          cat > src/main/resources/data/legendforge/worldgen/placed_feature/forge_workshop.json <<'EOF'
+          {
+            "feature": "legendforge:forge_workshop",
+            "placement": [
+              {
+                "type": "minecraft:rarity_filter",
+                "chance": 40
+              },
+              {
+                "type": "minecraft:in_square"
+              },
+              {
+                "type": "minecraft:heightmap",
+                "heightmap": "WORLD_SURFACE_WG"
+              }
+            ]
+          }
+          EOF
 
-              image=Image.new(
-                  "RGBA",(16,16),(0,0,0,0)
-              )
+          cat > src/main/resources/data/legendforge/tags/worldgen/biome/settlement_plains.json <<'EOF'
+          {
+            "replace": false,
+            "values": [
+              "minecraft:plains",
+              "minecraft:sunflower_plains"
+            ]
+          }
+          EOF
 
-              draw=ImageDraw.Draw(image)
+          cat > src/main/resources/data/legendforge/forge/biome_modifier/add_akira.json <<'EOF'
+          {
+            "type": "forge:add_features",
+            "biomes": "#legendforge:settlement_plains",
+            "features": "legendforge:akira",
+            "step": "surface_structures"
+          }
+          EOF
 
-              draw.line(
-                  [(1,14),(10,5)],
-                  fill=rgb("3a261b"),width=3
-              )
+          cat > src/main/resources/data/legendforge/forge/biome_modifier/add_alteria.json <<'EOF'
+          {
+            "type": "forge:add_features",
+            "biomes": "#legendforge:settlement_plains",
+            "features": "legendforge:alteria",
+            "step": "surface_structures"
+          }
+          EOF
 
-              draw.line(
-                  [(1,14),(10,5)],
-                  fill=rgb("ac7242"),width=1
-              )
+          cat > src/main/resources/data/legendforge/forge/biome_modifier/add_workshop.json <<'EOF'
+          {
+            "type": "forge:add_features",
+            "biomes": "#legendforge:settlement_plains",
+            "features": "legendforge:forge_workshop",
+            "step": "surface_structures"
+          }
+          EOF
 
-              draw.polygon(
-                  [
-                      (3,4),(7,0),(15,8),
-                      (11,12)
-                  ],
-                  fill=shade(base,0.4)
-              )
+          cat > src/main/resources/assets/legendforge/blockstates/forge_station.json <<'EOF'
+          {
+            "variants": {
+              "": {
+                "model": "legendforge:block/forge_station"
+              }
+            }
+          }
+          EOF
 
-              draw.polygon(
-                  [
-                      (5,4),(7,2),(13,8),
-                      (11,10)
-                  ],
-                  fill=base
-              )
+          cat > src/main/resources/assets/legendforge/blockstates/anvil_station.json <<'EOF'
+          {
+            "variants": {
+              "": {
+                "model": "legendforge:block/anvil_station"
+              }
+            }
+          }
+          EOF
 
-              draw.line(
-                  [(6,3),(12,9)],
-                  fill=shade(base,1.4)
-              )
+          cat > src/main/resources/assets/legendforge/models/block/forge_station.json <<'EOF'
+          {
+            "parent": "minecraft:block/cube_all",
+            "textures": {
+              "all": "minecraft:block/blast_furnace_side"
+            }
+          }
+          EOF
 
-              draw.line(
-                  [(7,7),(10,4)],
-                  fill=trim,width=1
-              )
+          cat > src/main/resources/assets/legendforge/models/block/anvil_station.json <<'EOF'
+          {
+            "parent": "minecraft:block/cube_all",
+            "textures": {
+              "all": "minecraft:block/iron_block"
+            }
+          }
+          EOF
 
-              image.save(
-                  TEX/"item"/(key+".png")
-              )
+          cat > src/main/resources/assets/legendforge/models/item/forge_station.json <<'EOF'
+          {
+            "parent": "legendforge:block/forge_station"
+          }
+          EOF
 
-              item_model(key)
+          cat > src/main/resources/assets/legendforge/models/item/anvil_station.json <<'EOF'
+          {
+            "parent": "legendforge:block/anvil_station"
+          }
+          EOF
 
-              recipe(
-                  key,
-                  ["III","ISI"," S "],
+          cat > src/main/resources/assets/legendforge/models/item/adventurer_bag.json <<'EOF'
+          {
+            "parent": "minecraft:item/bundle"
+          }
+          EOF
+
+          cat > src/main/resources/assets/legendforge/models/item/forging_hammer.json <<'EOF'
+          {
+            "parent": "minecraft:item/generated",
+            "textures": {
+              "layer0": "minecraft:item/iron_axe"
+            }
+          }
+          EOF
+
+          cat > src/main/resources/assets/legendforge/models/item/hot_iron_ingot.json <<'EOF'
+          {
+            "parent": "minecraft:item/generated",
+            "textures": {
+              "layer0": "minecraft:item/iron_ingot"
+            }
+          }
+          EOF
+
+          cat > src/main/resources/assets/legendforge/models/item/katana_blade.json <<'EOF'
+          {
+            "parent": "minecraft:item/generated",
+            "textures": {
+              "layer0": "minecraft:item/iron_sword"
+            }
+          }
+          EOF
+
+          cat > src/main/resources/assets/legendforge/models/item/katana.json <<'EOF'
+          {
+            "parent": "minecraft:item/generated",
+            "textures": {
+              "layer0": "minecraft:item/iron_sword"
+            }
+          }
+          EOF
+
+          cat > src/main/resources/assets/legendforge/lang/ru_ru.json <<'EOF'
+          {
+            "block.legendforge.forge_station": "Кузнечная станция",
+            "block.legendforge.anvil_station": "Кузнечная наковальня",
+            "item.legendforge.forge_station": "Кузнечная станция",
+            "item.legendforge.anvil_station": "Кузнечная наковальня",
+            "item.legendforge.adventurer_bag": "Мешок кузнеца",
+            "item.legendforge.forging_hammer": "Кузнечный молот",
+            "item.legendforge.hot_iron_ingot": "Раскалённый слиток железа",
+            "item.legendforge.katana_blade": "Заготовка катаны",
+            "item.legendforge.katana": "Катана"
+          }
+          EOF
+
+          cat > src/main/resources/assets/legendforge/lang/en_us.json <<'EOF'
+          {
+            "block.legendforge.forge_station": "Forge Station",
+            "block.legendforge.anvil_station": "Smithing Anvil",
+            "item.legendforge.forge_station": "Forge Station",
+            "item.legendforge.anvil_station": "Smithing Anvil",
+            "item.legendforge.adventurer_bag": "Blacksmith's Bag",
+            "item.legendforge.forging_hammer": "Forging Hammer",
+            "item.legendforge.hot_iron_ingot": "Hot Iron Ingot",
+            "item.legendforge.katana_blade": "Katana Blank",
+            "item.legendforge.katana": "Katana"
+          }
+          EOF
+
+          cat > src/main/resources/data/legendforge/loot_tables/blocks/forge_station.json <<'EOF'
+          {
+            "type": "minecraft:block",
+            "pools": [
+              {
+                "rolls": 1,
+                "entries": [
                   {
-                      "I":"legendforge:"+material+"_ingot",
-                      "S":"minecraft:stick"
+                    "type": "minecraft:item",
+                    "name": "legendforge:forge_station"
                   }
-              )
-
-              ru["item.legendforge."+key]=(
-                  title+" кузнечный молот"
-              )
-
-              en["item.legendforge."+key]=(
-                  material.replace("_"," ").title()+
-                  " Smithing Hammer"
-              )
-
-          js(
-              DATA/"worldgen/configured_feature/akira.json",
-              {
-                  "type":"legendforge:akira",
-                  "config":{}
+                ]
               }
-          )
+            ]
+          }
+          EOF
 
-          js(
-              DATA/"worldgen/placed_feature/akira.json",
+          cat > src/main/resources/data/legendforge/loot_tables/blocks/anvil_station.json <<'EOF'
+          {
+            "type": "minecraft:block",
+            "pools": [
               {
-                  "feature":"legendforge:akira",
-                  "placement":[
-                      {
-                          "type":"minecraft:rarity_filter",
-                          "chance":250
-                      },
-                      {"type":"minecraft:in_square"},
-                      {
-                          "type":"minecraft:heightmap",
-                          "heightmap":"WORLD_SURFACE_WG"
-                      },
-                      {"type":"minecraft:biome"}
-                  ]
+                "rolls": 1,
+                "entries": [
+                  {
+                    "type": "minecraft:item",
+                    "name": "legendforge:anvil_station"
+                  }
+                ]
               }
-          )
+            ]
+          }
+          EOF
 
-          js(
-              DATA/"forge/biome_modifier/akira.json",
-              {
-                  "type":"forge:add_features",
-                  "biomes":[
-                      "minecraft:plains",
-                      "minecraft:sunflower_plains",
-                      "minecraft:cherry_grove",
-                      "minecraft:meadow"
-                  ],
-                  "features":"legendforge:akira",
-                  "step":"surface_structures"
+          cat > src/main/resources/data/legendforge/recipes/forge_station.json <<'EOF'
+          {
+            "type": "minecraft:crafting_shaped",
+            "pattern": [
+              "III",
+              "ICI",
+              "III"
+            ],
+            "key": {
+              "I": {
+                "item": "minecraft:iron_ingot"
+              },
+              "C": {
+                "item": "minecraft:blast_furnace"
               }
-          )
+            },
+            "result": {
+              "item": "legendforge:forge_station"
+            }
+          }
+          EOF
 
-          for old in [
-              "bronze_alloy.json",
-              "steel_alloy.json"
-          ]:
+          cat > src/main/resources/data/legendforge/recipes/anvil_station.json <<'EOF'
+          {
+            "type": "minecraft:crafting_shaped",
+            "pattern": [
+              "III",
+              "ISI",
+              " I "
+            ],
+            "key": {
+              "I": {
+                "item": "minecraft:iron_ingot"
+              },
+              "S": {
+                "item": "minecraft:stone"
+              }
+            },
+            "result": {
+              "item": "legendforge:anvil_station"
+            }
+          }
+          EOF
 
-              path=DATA/"recipes"/old
+          cat > src/main/resources/data/legendforge/recipes/forging_hammer.json <<'EOF'
+          {
+            "type": "minecraft:crafting_shaped",
+            "pattern": [
+              "II",
+              "IS",
+              " S"
+            ],
+            "key": {
+              "I": {
+                "item": "minecraft:iron_ingot"
+              },
+              "S": {
+                "item": "minecraft:stick"
+              }
+            },
+            "result": {
+              "item": "legendforge:forging_hammer"
+            }
+          }
+          EOF
 
-              if path.exists():
-                  path.unlink()
+          cat > src/main/resources/data/legendforge/recipes/adventurer_bag.json <<'EOF'
+          {
+            "type": "minecraft:crafting_shaped",
+            "pattern": [
+              "LSL",
+              "L L",
+              "LLL"
+            ],
+            "key": {
+              "L": {
+                "item": "minecraft:leather"
+              },
+              "S": {
+                "item": "minecraft:string"
+              }
+            },
+            "result": {
+              "item": "legendforge:adventurer_bag"
+            }
+          }
+          EOF
 
-          js(ASSETS/"lang/ru_ru.json",ru)
-          js(ASSETS/"lang/en_us.json",en)
+          cat > src/main/resources/data/legendforge/recipes/hot_iron_ingot.json <<'EOF'
+          {
+            "type": "minecraft:smelting",
+            "ingredient": {
+              "item": "minecraft:iron_ingot"
+            },
+            "result": "legendforge:hot_iron_ingot",
+            "experience": 0.1,
+            "cookingtime": 200
+          }
+          EOF
 
-          print("0.6.0 visual resources complete")
-          print("Armor designs:",len(DESIGNS))
-          print("Additional hammers:",len(hammers))
-          PY
-
-          python expansion.py
-
-      - name: Update encyclopedia for 0.6.0
+      - name: Собрать мод
+        shell: bash
         run: |
-          cd project/src/main/java/com/legendforge
+          set -euo pipefail
+          ./gradlew --no-daemon clean build
+          ls -lah build/libs
 
-          python - <<'PY'
-          from pathlib import Path
-
-          path=Path("ModCommands.java")
-
-          source=path.read_text(encoding="utf-8")
-
-          start=source.index('case "forging" -> {')
-          end=source.index('case "quality" -> {',start)
-
-          source=(
-              source[:start]+
-              '''case "forging" -> {
-
-                          line(player,"§e1. Выбери /forge_shape");
-                          line(player,"§e2. Положи уголь в горн");
-                          line(player,"§e3. Помести три слитка");
-                          line(player,"§e4. Проверяй нагрев пустой рукой");
-                          line(player,"§e5. Извлеки металл клещами");
-                          line(player,"§e6. Положи его на наковальню");
-                          line(player,"§e7. Нанеси восемь ударов");
-                          line(player,"§e8. Сними заготовку клещами");
-                          line(player,"§e9. Закали в котле с водой");
-                          line(player,"§e10. Заточи катану на точиле");
-                      }
-
-                      case "akira" -> {
-
-                          line(player,"§dАкира — поселение сакуры");
-                          line(player,"§eИщи поселение на равнинах.");
-                          line(player,"§eКузница стоит 32 изумруда.");
-                          line(player,"§eИспользуй документы в кузнице.");
-                      }
-
-                      case "temperature" -> {
-
-                          line(player,"§6Горн нагревает металл постепенно.");
-                          line(player,"§eРабочая температура зависит от металла.");
-                          line(player,"§cПерегрев снижает качество изделия.");
-                          line(player,"§eИзвлекай металл кузнечными клещами.");
-                      }
-
-                      '''+
-              source[end:]
-          )
-
-          source=source.replace(
-              'link(player,"Металлы","metals");',
-              '''link(player,"Металлы","metals");
-                          link(player,"Акира","akira");
-                          link(player,"Температура","temperature");'''
-          )
-
-          path.write_text(source,encoding="utf-8")
-          PY
-
-      - name: Validate all resources
+      - name: Упаковать исходники
+        shell: bash
         run: |
-          cd project
+          set -euo pipefail
+          zip -qr LegendForge-0.9.0-Sources.zip \
+            .github/workflows/build.yml \
+            build.gradle \
+            settings.gradle \
+            gradle.properties \
+            gradlew \
+            gradle \
+            src
 
-          python - <<'PY'
-          from pathlib import Path
-          from PIL import Image
-          import json
-
-          root=Path("src/main/resources")
-          assets=root/"assets/legendforge"
-
-          files=list(root.rglob("*.json"))
-          textures=list(root.rglob("*.png"))
-
-          for path in files:
-
-              value=json.loads(
-                  path.read_text(encoding="utf-8")
-              )
-
-              if "models" in path.parts:
-
-                  for texture in value.get(
-                      "textures",{}
-                  ).values():
-
-                      if texture.startswith("legendforge:"):
-
-                          relative=texture.split(":",1)[1]
-
-                          target=(
-                              assets/"textures"/
-                              (relative+".png")
-                          )
-
-                          assert target.exists(),str(target)
-
-          for path in textures:
-
-              with Image.open(path) as image:
-
-                  image.load()
-
-                  expected=(
-                      (64,32)
-                      if "models/armor" in str(path)
-                      else (16,16)
-                  )
-
-                  assert image.size==expected,(
-                      str(path),image.size
-                  )
-
-          required=[
-              "models/block/master_anvil.json",
-              "models/block/smithing_forge.json",
-              "models/block/smithing_forge_active.json",
-              "models/block/alloy_crucible.json",
-              "models/block/alloy_crucible_active.json",
-              "textures/item/smithing_tongs.png",
-              "textures/item/star_metal_smithing_hammer.png",
-              "textures/models/armor/dragon_metal_layer_1.png",
-              "textures/models/armor/star_metal_layer_2.png"
-          ]
-
-          for name in required:
-              assert (assets/name).exists(),name
-
-          print("Validated JSON:",len(files))
-          print("Validated textures:",len(textures))
-          PY
-
-      - name: Upload complete 0.6.0 source project
+      - name: Загрузить мод и исходники
         uses: actions/upload-artifact@v4
         with:
-          name: LegendForge-0.6.0-Sources
+          name: LegendForge-0.9.0
           path: |
-            project/src
-            project/generate.py
-            project/expansion.py
-            project/gradle.properties
-            project/settings.gradle
-            project/build.gradle
-            project/gradle
-            project/gradlew
-            project/gradlew.bat
-            project/BASE_REVISION.txt
-          retention-days: 30
-
-      - name: Upload 0.6.0 textures
-        uses: actions/upload-artifact@v4
-        with:
-          name: LegendForge-0.6.0-Textures
-          path: project/src/main/resources/assets/legendforge/textures
-          retention-days: 30
-
-      - name: Upload armor preview
-        uses: actions/upload-artifact@v4
-        with:
-          name: LegendForge-0.6.0-Armor-Preview
-          path: project/texture_preview/New_armor_060.png
-          retention-days: 30
-
-      - name: Compile Legend of the Forge 0.6.0
-        run: |
-          cd project
-
-          ./gradlew clean build \
-            --no-daemon \
-            --stacktrace
-
-      - name: Verify compiled mod
-        run: |
-          cd project
-
-          python - <<'PY'
-          from pathlib import Path
-          import zipfile
-
-          jar=Path("build/libs/legendforge-0.6.0.jar")
-
-          assert jar.exists(),"Compiled JAR not found"
-
-          with zipfile.ZipFile(jar) as archive:
-
-              names=set(archive.namelist())
-
-              required=[
-                  "META-INF/mods.toml",
-                  "com/legendforge/LegendForge.class",
-                  "com/legendforge/Expansion.class",
-                  "com/legendforge/WorkBlock.class",
-                  "com/legendforge/WorkEntity.class",
-                  "com/legendforge/WorkEntities.class",
-                  "com/legendforge/WorkRenderer.class",
-                  "com/legendforge/AkiraFeature.class",
-                  "com/legendforge/OreBagItem.class",
-                  "com/legendforge/BagMenu.class",
-                  "assets/legendforge/lang/ru_ru.json",
-                  "assets/legendforge/models/block/master_anvil.json",
-                  "assets/legendforge/models/block/smithing_forge_active.json",
-                  "assets/legendforge/models/block/alloy_crucible_active.json",
-                  "assets/legendforge/textures/item/smithing_tongs.png",
-                  "data/legendforge/worldgen/configured_feature/akira.json",
-                  "data/legendforge/worldgen/placed_feature/akira.json"
-              ]
-
-              for name in required:
-                  assert name in names,"Missing: "+name
-
-              assert archive.testzip() is None
-
-              print("Legend of the Forge 0.6.0 Alpha")
-              print("JAR structure verified")
-              print("Files:",len(names))
-
-          print(
-              "JAR size:",
-              round(jar.stat().st_size/1024/1024,2),
-              "MB"
-          )
-          PY
-
-      - name: Upload Minecraft mod 0.6.0
-        uses: actions/upload-artifact@v4
-        with:
-          name: LegendForge-0.6.0-Minecraft-1.20.1
-          path: project/build/libs/legendforge-0.6.0.jar
+            build/libs/*.jar
+            LegendForge-0.9.0-Sources.zip
           if-no-files-found: error
-          retention-days: 30
