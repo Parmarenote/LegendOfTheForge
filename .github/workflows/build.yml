@@ -299,7 +299,6 @@ jobs:
                       ITEMS.register("anvil_station",
                               () -> new BlockItem(ModBlocks.ANVIL_STATION.get(), new Item.Properties()));
 
-              // Используется стандартная логика мешка Minecraft BundleItem.
               public static final RegistryObject<Item> ADVENTURER_BAG =
                       ITEMS.register("adventurer_bag",
                               () -> new BundleItem(new Item.Properties().stacksTo(1)));
@@ -353,7 +352,6 @@ jobs:
           import com.legendforge.LegendForge;
           import com.legendforge.worldgen.SettlementFeature;
           import net.minecraft.world.level.levelgen.feature.Feature;
-          import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
           import net.minecraftforge.registries.DeferredRegister;
           import net.minecraftforge.registries.ForgeRegistries;
           import net.minecraftforge.registries.RegistryObject;
@@ -362,13 +360,13 @@ jobs:
               public static final DeferredRegister<Feature<?>> FEATURES =
                       DeferredRegister.create(ForgeRegistries.FEATURES, LegendForge.MODID);
 
-              public static final RegistryObject<Feature<NoneFeatureConfiguration>> AKIRA =
+              public static final RegistryObject<SettlementFeature> AKIRA =
                       FEATURES.register("akira_feature", () -> new SettlementFeature(0));
 
-              public static final RegistryObject<Feature<NoneFeatureConfiguration>> ALTERIA =
+              public static final RegistryObject<SettlementFeature> ALTERIA =
                       FEATURES.register("alteria_feature", () -> new SettlementFeature(1));
 
-              public static final RegistryObject<Feature<NoneFeatureConfiguration>> WORKSHOP =
+              public static final RegistryObject<SettlementFeature> WORKSHOP =
                       FEATURES.register("workshop_feature", () -> new SettlementFeature(2));
 
               private ModFeatures() {}
@@ -461,6 +459,7 @@ jobs:
           import net.minecraft.network.chat.Component;
           import net.minecraft.sounds.SoundEvents;
           import net.minecraft.sounds.SoundSource;
+          import net.minecraft.world.InteractionHand;
           import net.minecraft.world.InteractionResult;
           import net.minecraft.world.entity.player.Player;
           import net.minecraft.world.item.ItemStack;
@@ -494,7 +493,7 @@ jobs:
 
               @Override
               public InteractionResult use(BlockState state, Level level, BlockPos pos,
-                                           Player player, net.minecraft.world.InteractionHand hand,
+                                           Player player, InteractionHand hand,
                                            BlockHitResult hit) {
                   if (!level.isClientSide
                           && anvil
@@ -551,7 +550,7 @@ jobs:
                       }
 
                       give(player, new ItemStack(ModItems.KATANA.get()));
-                      level.playSound(null, pos, SoundEvents.GENERIC_SPLASH,
+                      level.playSound(null, pos, SoundEvents.LAVA_EXTINGUISH,
                               SoundSource.BLOCKS, 0.8F, 1.0F);
                       player.displayClientMessage(
                               Component.literal("Катана закалена!"),
@@ -675,27 +674,34 @@ jobs:
           package com.legendforge.client;
 
           import com.legendforge.menu.StorageMenu;
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
           import net.minecraft.network.chat.Component;
           import net.minecraft.world.entity.player.Inventory;
           import net.minecraft.world.inventory.Slot;
-          import net.minecraft.client.gui.GuiGraphics;
-          import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 
           public class StorageScreen extends AbstractContainerScreen<StorageMenu> {
               public StorageScreen(StorageMenu menu, Inventory inventory, Component title) {
                   super(menu, inventory, title);
-                  imageWidth = 176;
-                  imageHeight = 136;
+                  this.imageWidth = 176;
+                  this.imageHeight = 136;
+              }
+
+              @Override
+              public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+                  this.renderBackground(graphics);
+                  super.render(graphics, mouseX, mouseY, partialTick);
+                  this.renderTooltip(graphics, mouseX, mouseY);
               }
 
               @Override
               protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
-                  graphics.fill(leftPos, topPos, leftPos + imageWidth, topPos + imageHeight,
+                  graphics.fill(this.leftPos, this.topPos, this.leftPos + this.imageWidth, this.topPos + this.imageHeight,
                           0xFF44372A);
 
-                  for (Slot slot : menu.slots) {
-                      int x = leftPos + slot.x;
-                      int y = topPos + slot.y;
+                  for (Slot slot : this.menu.slots) {
+                      int x = this.leftPos + slot.x;
+                      int y = this.topPos + slot.y;
                       graphics.fill(x, y, x + 18, y + 18, 0xFF171411);
                       graphics.fill(x + 1, y + 1, x + 17, y + 17, 0xFF8A765F);
                   }
@@ -703,8 +709,8 @@ jobs:
 
               @Override
               protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
-                  graphics.drawString(font, title, 8, 5, 0xFFFFFF, false);
-                  graphics.drawString(font, Component.literal("Инвентарь"), 8, 39,
+                  graphics.drawString(this.font, this.title, 8, 5, 0xFFFFFF, false);
+                  graphics.drawString(this.font, Component.literal("Инвентарь"), 8, 39,
                           0xE8D8BD, false);
               }
           }
@@ -824,16 +830,23 @@ jobs:
                           return FAILED;
                       }
 
-                      if (state.isAir() || state.canBeReplaced()) {
-                          continue;
-                      }
-
                       if (state.is(Blocks.GRASS_BLOCK)
                               || state.is(Blocks.DIRT)
                               || state.is(Blocks.COARSE_DIRT)
                               || state.is(Blocks.PODZOL)
                               || state.is(Blocks.ROOTED_DIRT)) {
                           return y;
+                      }
+
+                      if (state.isAir()
+                              || state.is(Blocks.GRASS)
+                              || state.is(Blocks.TALL_GRASS)
+                              || state.is(Blocks.FERN)
+                              || state.is(Blocks.LARGE_FERN)
+                              || state.is(Blocks.POPPY)
+                              || state.is(Blocks.DANDELION)
+                              || state.is(Blocks.SNOW)) {
+                          continue;
                       }
 
                       return FAILED;
@@ -952,13 +965,11 @@ jobs:
                       }
                   }
 
-                  // Центральная дорога и рыночная площадь.
                   fill(level, cx, cz, -1, 1, -13, 13, y,
                           Blocks.COBBLESTONE.defaultBlockState());
                   fill(level, cx, cz, -6, 6, 2, 8, y,
                           Blocks.POLISHED_ANDESITE.defaultBlockState());
 
-                  // Главные ворота Альтерии.
                   for (int h = 0; h <= 5; h++) {
                       put(level, cx - 4, y + h, cz + 14, stone);
                       put(level, cx + 4, y + h, cz + 14, stone);
@@ -999,7 +1010,6 @@ jobs:
                           Blocks.OAK_LOG.defaultBlockState(),
                           Blocks.BRICKS.defaultBlockState());
 
-                  // Кузница Альтерии.
                   put(level, cx - 8, y + 1, cz - 4, Blocks.BLAST_FURNACE.defaultBlockState());
                   put(level, cx - 9, y + 1, cz - 4, Blocks.ANVIL.defaultBlockState());
                   put(level, cx - 7, y + 1, cz - 4, Blocks.SMITHING_TABLE.defaultBlockState());
@@ -1182,7 +1192,6 @@ jobs:
           }
           EOF
 
-          # Настраиваемые кузнечные станции и генерация городов.
           cat > src/main/resources/data/legendforge/worldgen/configured_feature/akira.json <<'EOF'
           {
             "type": "legendforge:akira_feature",
